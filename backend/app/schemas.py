@@ -45,6 +45,13 @@ class PhotoPatch(BaseModel):
 class RenderSettings(BaseModel):
     brightness: float = Field(default=1,ge=0.25,le=2,allow_inf_nan=False)
     saturation: float = Field(default=1,ge=0,le=2,allow_inf_nan=False)
+    warmth: float = Field(default=0,ge=-1,le=1,allow_inf_nan=False)
+    skin_tone: float = Field(default=0,ge=-1,le=1,allow_inf_nan=False)
+    skin_smooth: float = Field(default=0,ge=0,le=1,allow_inf_nan=False)
+    face_slim: float = Field(default=0,ge=0,le=1,allow_inf_nan=False)
+    @property
+    def adjust(self) -> dict:
+        return {'warmth':self.warmth,'skin_tone':self.skin_tone,'skin_smooth':self.skin_smooth,'face_slim':self.face_slim}
 class VersionCreate(RenderSettings):
     name: str = Field(min_length=1,max_length=120)
     parent_id: str | None = None

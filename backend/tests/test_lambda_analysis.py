@@ -128,6 +128,18 @@ def test_who_is_this_new_name_existing_person_and_not_a_person(lambda_mode):
     assert moved['people'] == [] and moved['unknown_faces'] == 1
 
 
+def test_picking_person_already_on_another_face_moves_them(lambda_mode):
+    owner, _, _, album, samples, _, _ = lambda_mode
+    photo = analyzed_photo(owner, album, samples)
+    url = f"/api/photos/{photo['id']}/faces"
+    minji = owner.post(f'{url}/0', json={'name': '민지'}).json()['faces'][0]['person_id']
+    moved = owner.post(f'{url}/1', json={'person_id': minji})
+    assert moved.status_code == 200, moved.text
+    body = moved.json()
+    assert body['faces'][1]['person_id'] == minji and body['faces'][0]['person_id'] is None
+    assert body['unknown_faces'] == 1 and [p['id'] for p in body['people']] == [minji]
+
+
 def test_who_is_this_rejects_bad_requests(lambda_mode):
     owner, _, outsider, album, samples, _, _ = lambda_mode
     photo = analyzed_photo(owner, album, samples)
@@ -356,3 +368,25 @@ def test_handler_reports_cut_off_answer_clearly(monkeypatch):
     monkeypatch.setattr(handler.urllib.request, 'urlopen', fake_urlopen)
     handler.lambda_handler(event('moacut/albums/a1/photos/p1/display.jpg'), None)
     assert posted[0]['error'] == 'CLAUDE_ANALYSIS_FAILED: Claude 응답이 너무 길어 중간에 끊겼어요.'
+
+
+def test_handler_posts_to_address_published_by_server(monkeypatch):
+    handler = load_handler(monkeypatch)
+    objects = {'moacut/system/server.json': json.dumps({'result_url': 'http://1.2.3.4/api/internal/analysis-results'}).encode()}
+    handler.s3 = types.SimpleNamespace(get_object=lambda Bucket, Key: {'Body': io.BytesIO(objects.get(Key, b'jpeg-bytes'))})
+    urls = []
+
+    def fake_urlopen(request, timeout):
+        if request.full_url == handler.CLAUDE_URL:
+            text = '{"scene": "바다", "tags": [], "people_count": 0, "people": []}'
+            return FakeResponse(json.dumps({'content': [{'type': 'text', 'text': text}]}).encode())
+        urls.append(request.full_url)
+        return FakeResponse(b'{"status": "completed"}')
+
+    monkeypatch.setattr(handler.urllib.request, 'urlopen', fake_urlopen)
+    handler.lambda_handler(event('moacut/albums/a1/photos/p1/display.jpg'), None)
+    assert urls == ['http://1.2.3.4/api/internal/analysis-results']
+    # a malformed address in the file falls back to RESULT_URL
+    objects['moacut/system/server.json'] = b'{"result_url": "http://evil/steal"}'
+    handler.lambda_handler(event('moacut/albums/a1/photos/p1/display.jpg'), None)
+    assert urls[-1] == 'http://ec2/api/internal/analysis-results'

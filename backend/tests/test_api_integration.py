@@ -394,3 +394,17 @@ def test_group_link_merge_split_rechecks_consensus(api):
     photo=a.get('/api/photos/'+second['id']).json()
     assert photo['people']==[] and photo['final_version_id'] is None
     assert photo['versions'][0]['needs_review']
+
+
+def test_skin_and_face_retouch_settings_are_saved_and_validated(api):
+    a,b,e,album,samples,factory,storage=api
+    photo=post_photo(a,album,samples)
+    base='/api/photos/'+photo['id']
+    plain=create_version(a,photo,'plain')
+    assert (plain['warmth'],plain['skin_tone'],plain['skin_smooth'],plain['face_slim'])==(0,0,0,0)
+    soft=create_version(a,photo,'soft',warmth=.3,skin_tone=.5,skin_smooth=.8,face_slim=.4)
+    assert (soft['warmth'],soft['skin_tone'],soft['skin_smooth'],soft['face_slim'])==(.3,.5,.8,.4)
+    assert a.get(f"/api/versions/{soft['id']}/file",params={'preview':True}).status_code==200
+    assert a.post(base+'/preview',json={'skin_smooth':.5}).status_code==200
+    assert a.post(base+'/preview',json={'face_slim':1.5}).status_code==422
+    assert a.post(base+'/preview',json={'warmth':-2}).status_code==422

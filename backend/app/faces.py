@@ -111,6 +111,23 @@ def embed_largest(data: bytes) -> list[float] | None:
         return None
 
 
+def detect_boxes(image, max_side: int = 1024) -> list[tuple[float, float, float, float]]:
+    """(x, y, w, h) of faces in a BGR image, in that image's pixels. Detects on a smaller copy."""
+    if not available():
+        return []
+    try:
+        cv2, _, _ = _load()
+        height, width = image.shape[:2]
+        scale = min(1.0, max_side / max(height, width))
+        small = cv2.resize(image, (max(1, int(width * scale)), max(1, int(height * scale))), interpolation=cv2.INTER_AREA) if scale < 1 else image
+        with _lock:
+            rows = _detect(small)
+        return [tuple(float(v) / scale for v in row[:4]) for row in rows]
+    except Exception:
+        log.exception('Face detection failed')
+        return []
+
+
 def similarity(a: list[float], b: list[float]) -> float:
     return sum(x * y for x, y in zip(a, b)) if a and b and len(a) == len(b) else 0.0
 

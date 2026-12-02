@@ -188,15 +188,41 @@ def _jpeg(image: Image.Image, quality: int = 92) -> bytes:
     return output.getvalue()
 
 
+# Skin and face adjustments: name -> (min, max). 0 means "off", so old versions render exactly as before.
+ADJUST_RANGES = {"warmth": (-1.0, 1.0), "skin_tone": (-1.0, 1.0), "skin_smooth": (0.0, 1.0), "face_slim": (0.0, 1.0)}
+
+
+def _adjust(adjust: dict | None) -> dict:
+    result = {}
+    for name, value in (adjust or {}).items():
+        if name not in ADJUST_RANGES:
+            continue
+        try:
+            value = float(value or 0)
+        except (TypeError, ValueError) as exc:
+            raise ImageError("INVALID_EDIT_SETTINGS", "보정 설정값을 확인해 주세요.") from exc
+        low, high = ADJUST_RANGES[name]
+        if not math.isfinite(value) or not low <= value <= high:
+            raise ImageError("INVALID_EDIT_SETTINGS", "보정 설정값이 허용 범위를 벗어났어요.")
+        if abs(value) >= .005:
+            result[name] = round(value, 3)
+    return result
+
+
 def render_image(data: bytes, brightness: float = 1, saturation: float = 1,
-                 max_size: int | None = None) -> bytes:
+                 max_size: int | None = None, adjust: dict | None = None) -> bytes:
     b, s = _settings(brightness, saturation)
+    extra = _adjust(adjust)
     image = normalized_image(data)
     # Always brightness then saturation on the original; resize only afterwards.
     image = ImageEnhance.Brightness(image).enhance(b)
     image = ImageEnhance.Color(image).enhance(s)
     if max_size:
         image.thumbnail((max_size, max_size), Image.Resampling.LANCZOS)
+    if extra:
+        # Skin/face work runs after resizing so previews stay fast; strengths scale with image size.
+        from .retouch import retouch
+        image = retouch(image, extra)
     return _jpeg(image)
 
 
@@ -231,10 +257,15 @@ def thumbnail_image(data: bytes) -> bytes:
 
 
 def render_cache_key(original_hash: str, brightness: float, saturation: float,
-                     max_size: int | None = None) -> str:
+                     max_size: int | None = None, adjust: dict | None = None) -> str:
     b, s = _settings(brightness, saturation)
-    payload = json.dumps({"original": original_hash, "brightness": b, "saturation": s,
-                          "renderer": RENDERER_VERSION, "format": "jpeg", "size": max_size}, sort_keys=True)
+    settings_ = {"original": original_hash, "brightness": b, "saturation": s,
+                 "renderer": RENDERER_VERSION, "format": "jpeg", "size": max_size}
+    extra = _adjust(adjust)
+    if extra:  # versions without skin/face edits keep their existing cache keys
+        settings_["adjust"] = extra
+        settings_["retouch"] = "retouch-v1"
+    payload = json.dumps(settings_, sort_keys=True)
     return "renders/" + hashlib.sha256(payload.encode()).hexdigest() + ".jpg"
 
 

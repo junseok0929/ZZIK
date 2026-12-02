@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session as DBSession
 
 from .config import settings
 from .db import get_db
-from . import faces as face_ai
+from . import faces as face_ai, server_info
 from .image_service import ImageError, convert_upload, crop_face, inspect_image, prepare_image, render_cache_key, render_image, similar_groups, thumbnail_image
 from .models import *
 from .schemas import *
@@ -32,8 +32,16 @@ from .storage import get_storage
 log = logging.getLogger(__name__)
 app = FastAPI(title='ZZIK API', version='1.0.0')
 origins = [s.strip() for s in settings.allowed_origins.split(',') if s.strip()]
+# The EC2 public IP changes on every start: allow it without editing .env.
+PUBLIC_IP = server_info.public_ip()
+if PUBLIC_IP and f'http://{PUBLIC_IP}' not in origins: origins.append(f'http://{PUBLIC_IP}')
 app.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=True,
                    allow_methods=['GET','POST','PATCH','PUT','DELETE','OPTIONS'], allow_headers=['Content-Type','X-CSRF-Token'])
+
+
+@app.on_event('startup')
+def publish_server_address():
+    if PUBLIC_IP and settings.face_analysis_provider=='lambda': server_info.publish(get_storage(),PUBLIC_IP)
 
 
 @app.middleware('http')
@@ -220,7 +228,7 @@ def queue_all_photo_files(db,p):
     for face in db.scalars(select(GroupFace).where(GroupFace.photo_id==p.id)):
         db.add(FileCleanup(key=f'rekognition-face:{p.album_id}:{face.external_face_id}'))
     for v in db.scalars(select(Version).where(Version.photo_id==p.id)):
-        for size in (None,1600): db.add(FileCleanup(key=render_cache_key(p.original_hash,v.brightness,v.saturation,size)))
+        for size in (None,1600): db.add(FileCleanup(key=render_cache_key(p.original_hash,v.brightness,v.saturation,size,v.adjust)))
 
 
 @app.delete('/api/albums/{album_id}')
@@ -784,6 +792,11 @@ def label_face(photo_id:str,index:int,body:FaceLabel,user=Depends(auth),db:DBSes
     faces[index]={k:v for k,v in faces[index].items() if k not in {'suggested_person_id','suggested_similarity'}}
     faces[index].update(person_id=person_id,ignored=bool(body.ignore),source='claude',similarity=None)
     if matching and vector: faces[index]['embedding']=vector
+    # One person appears once per photo: picking someone already on another face moves them here.
+    moved=[i for i,f in enumerate(faces) if i!=index and person_id and f.get('person_id')==person_id]
+    for i in moved:
+        faces[i]={k:v for k,v in faces[i].items() if k not in {'person_id','similarity'}}
+        faces[i].update(person_id=None,source='claude')
     still={f.get('person_id') for f in faces}
     changed=False
     if previous and previous not in still:
@@ -795,7 +808,7 @@ def label_face(photo_id:str,index:int,body:FaceLabel,user=Depends(auth),db:DBSes
         elif row.excluded: row.excluded=False; row.source='face'; changed=True
         elif row.source!='face': row.source='face'
     # The confirmed face teaches the server what this person looks like; a corrected one is unlearned.
-    forget_face(db,album_id,p.id,index)
+    for i in [index,*moved]: forget_face(db,album_id,p.id,i)
     found=0
     if matching and person_id and vector:
         remember_face(db.get(Person,person_id),p.id,index,vector)
@@ -907,15 +920,15 @@ def create_version(photo_id:str,body:VersionCreate,user=Depends(auth),db:DBSessi
 @app.post('/api/photos/{photo_id}/preview')
 def preview(photo_id:str,body:RenderSettings,user=Depends(auth),db:DBSession=Depends(get_db)):
     p=get_photo(db,photo_id,user)
-    data=render_image(get_storage().get(p.original_key),body.brightness,body.saturation,max_size=1600)
+    data=render_image(get_storage().get(p.original_key),body.brightness,body.saturation,max_size=1600,adjust=body.adjust)
     return Response(data,media_type='image/jpeg')
 
 
 def version_file_response(photo,version,download=False,preview=False):
     size=1600 if preview and not download else None
-    key=render_cache_key(photo.original_hash,version.brightness,version.saturation,size)
+    key=render_cache_key(photo.original_hash,version.brightness,version.saturation,size,version.adjust)
     storage=get_storage()
-    if not storage.exists(key): storage.put(key,render_image(storage.get(photo.original_key),version.brightness,version.saturation,max_size=size),'image/jpeg')
+    if not storage.exists(key): storage.put(key,render_image(storage.get(photo.original_key),version.brightness,version.saturation,max_size=size,adjust=version.adjust),'image/jpeg')
     filename=f'{Path(photo.filename).stem}-v{version.number}.jpg' if download else None
     return stored_file(key,'image/jpeg',filename)
 

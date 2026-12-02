@@ -136,6 +136,14 @@ class Version(Base):
     name: Mapped[str] = mapped_column(String(120))
     brightness: Mapped[float] = mapped_column(Float, default=1.0)
     saturation: Mapped[float] = mapped_column(Float, default=1.0)
+    warmth: Mapped[float] = mapped_column(Float, default=0.0, server_default='0')
+    skin_tone: Mapped[float] = mapped_column(Float, default=0.0, server_default='0')
+    skin_smooth: Mapped[float] = mapped_column(Float, default=0.0, server_default='0')
+    face_slim: Mapped[float] = mapped_column(Float, default=0.0, server_default='0')
+
+    @property
+    def adjust(self) -> dict:
+        return {'warmth': self.warmth or 0, 'skin_tone': self.skin_tone or 0, 'skin_smooth': self.skin_smooth or 0, 'face_slim': self.face_slim or 0}
     renderer_version: Mapped[str] = mapped_column(String(40), default='pillow-v1')
     schema_version: Mapped[int] = mapped_column(Integer, default=1)
     review_requested: Mapped[bool] = mapped_column(Boolean, default=False)

@@ -5,7 +5,9 @@
 
 환경 변수
   CLAUDE_API_KEY       강사에게 받은 Claude API 키 (필수)
-  RESULT_URL           예: http://<EC2 공인 IP>/api/internal/analysis-results (필수)
+  RESULT_URL           예: http://<EC2 공인 IP>/api/internal/analysis-results (예비값)
+                       EC2 API가 켜질 때 S3 <prefix>system/server.json 에 현재 주소를 남기므로,
+                       그 파일이 있으면 그 주소를 쓰고 없을 때만 이 값을 쓴다.
   INTERNAL_API_TOKEN   EC2 .env 의 INTERNAL_API_TOKEN 과 같은 값 (필수)
   CLAUDE_MODEL         기본 claude-haiku-5-5
   (CLAUDE_TEMPERATURE는 쓰지 않는다. Claude 5.x 모델은 temperature를 400으로 거절한다)
@@ -145,11 +147,24 @@ def parse_people(raw) -> list[dict]:
     return faces
 
 
-def post_result(payload: dict, attempts: int = 5):
+def result_url(bucket: str, key: str) -> str:
+    """Current EC2 address from S3 (written by the API at startup), else the RESULT_URL setting."""
+    prefix = key[:key.index('albums/')] if 'albums/' in key else ''
+    try:
+        info = json.loads(s3.get_object(Bucket=bucket, Key=f'{prefix}system/server.json')['Body'].read())
+        url = str(info.get('result_url') or '')
+        if re.fullmatch(r'https?://[\w.\-]+(?::\d+)?/api/internal/analysis-results', url):
+            return url
+    except Exception as exc:  # missing file or old server: use the configured address
+        log.info('No server.json (%s), using RESULT_URL', type(exc).__name__)
+    return os.environ['RESULT_URL']
+
+
+def post_result(payload: dict, attempts: int = 5, url: str | None = None):
     """사진 DB 커밋보다 S3 이벤트가 먼저 올 수 있어 404는 잠시 뒤 다시 보낸다."""
     request_body = json.dumps(payload).encode()
     for attempt in range(attempts):
-        request = urllib.request.Request(os.environ['RESULT_URL'], data=request_body, method='POST', headers={
+        request = urllib.request.Request(url or os.environ['RESULT_URL'], data=request_body, method='POST', headers={
             'content-type': 'application/json', 'X-Internal-Token': os.environ['INTERNAL_API_TOKEN']})
         try:
             with urllib.request.urlopen(request, timeout=15) as response:
@@ -182,7 +197,7 @@ def handle_record(record: dict):
             reason = str(exc)
         payload['error'] = f'CLAUDE_ANALYSIS_FAILED: {reason}'[:500]
     payload['elapsed_ms'] = round((time.monotonic() - started) * 1000)
-    result = post_result(payload)
+    result = post_result(payload, url=result_url(bucket, key))
     log.info('Saved %s -> %s', key, result)
 
 

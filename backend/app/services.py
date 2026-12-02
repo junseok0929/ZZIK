@@ -104,7 +104,7 @@ def version_dict(db,v,photo=None):
     for c in db.scalars(select(Comment).where(Comment.version_id==v.id).order_by(Comment.created_at)):
         u=db.get(User,c.author_id)
         comments.append({'id':c.id,'author':{'id':u.id,'name':u.name},'body':c.body,'kind':c.kind,'created_at':c.created_at})
-    return {'id':v.id,'photo_id':v.photo_id,'number':v.number,'name':v.name,'parent_id':v.parent_id,'author':{'id':author.id,'name':author.name},'created_at':v.created_at,'brightness':v.brightness,'saturation':v.saturation,'renderer_version':v.renderer_version,'preview_url':f'/api/versions/{v.id}/file?preview=true','review_requested':v.review_requested,'needs_review':v.needs_review,'review_reason':v.review_reason,'targets':[{'user_id':u.id,'name':u.name,'approved':u.id in approved} for u in target_users],'approval_count':len(approved),'target_count':len(targets),'consensus':consensus,'is_final':p.final_version_id==v.id,'comments':comments}
+    return {'id':v.id,'photo_id':v.photo_id,'number':v.number,'name':v.name,'parent_id':v.parent_id,'author':{'id':author.id,'name':author.name},'created_at':v.created_at,'brightness':v.brightness,'saturation':v.saturation,**v.adjust,'renderer_version':v.renderer_version,'preview_url':f'/api/versions/{v.id}/file?preview=true','review_requested':v.review_requested,'needs_review':v.needs_review,'review_reason':v.review_reason,'targets':[{'user_id':u.id,'name':u.name,'approved':u.id in approved} for u in target_users],'approval_count':len(approved),'target_count':len(targets),'consensus':consensus,'is_final':p.final_version_id==v.id,'comments':comments}
 
 def board_status(db,p):
     if p.final_version_id: return 'final'

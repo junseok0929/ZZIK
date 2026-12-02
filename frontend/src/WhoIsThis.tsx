@@ -23,6 +23,7 @@ export default function WhoIsThis({ photo, album, busy, onLabel }: {
 }) {
   const [names, setNames] = useState<Record<number, string>>({});
   const [fixing, setFixing] = useState<Record<number, boolean>>({});
+  const [search, setSearch] = useState<Record<number, string>>({});
   const faces = (photo.faces || []).map((face, index) => ({ face, index }));
   const unknown = faces.filter(({ face }) => !face.person_id && !face.ignored);
   const auto = faces.filter(({ face }) => face.person_id && face.source === 'auto');
@@ -31,10 +32,16 @@ export default function WhoIsThis({ photo, album, busy, onLabel }: {
   const personOf = (id?: string | null) => album.people.find(person => person.id === id);
 
   function choices(index: number, current?: string | null) {
-    const others = album.people.filter(person => person.id === current ? false : !taken.has(person.id));
+    // Every person in the album can be picked; someone already on another face here is moved.
+    const query = (search[index] || '').trim().toLowerCase();
+    const others = album.people.filter(person => person.id !== current && (!query || person.name.toLowerCase().includes(query)));
     return <>
-      {others.length > 0 && <div className="who-chips">{others.map(person =>
-        <button key={person.id} disabled={busy} onClick={() => onLabel(index, { person_id: person.id }, `${person.name}님으로 저장했어요.`)}><Avatar name={person.name} url={person.reference_url} size={22}/>{person.name}</button>)}</div>}
+      {album.people.length > 0 && <div className="who-pick">
+        <span>기존 인물에서 고르기</span>
+        {album.people.length > 6 && <input aria-label={`${index + 1}번째 사람 인물 검색`} placeholder="이름 검색" value={search[index] || ''} onChange={event => setSearch(old => ({ ...old, [index]: event.target.value }))} disabled={busy}/>}
+        {others.length > 0 ? <div className="who-chips">{others.map(person => { const elsewhere = taken.has(person.id); return <button key={person.id} disabled={busy} title={elsewhere ? '이 사진의 다른 얼굴에 지정된 인물이에요. 고르면 이 얼굴로 옮겨요.' : undefined} onClick={() => onLabel(index, { person_id: person.id }, elsewhere ? `${person.name}님을 이 얼굴로 옮겼어요.` : `${person.name}님으로 저장했어요.`)}><Avatar name={person.name} url={person.reference_url} size={22}/>{person.name}{elsewhere && <small>다른 얼굴</small>}</button>; })}</div>
+          : <small className="who-empty">{query ? '찾는 이름이 없어요.' : '고를 수 있는 다른 인물이 없어요.'}</small>}
+      </div>}
       <form onSubmit={event => { event.preventDefault(); const name = (names[index] || '').trim(); if (name) onLabel(index, { name }, `${name}님을 새 인물로 저장했어요.`); }}>
         <input aria-label={`${index + 1}번째 사람 새 이름`} placeholder="새 이름" maxLength={80} value={names[index] || ''} onChange={event => setNames(old => ({ ...old, [index]: event.target.value }))} disabled={busy}/>
         <button className="editor-button small" type="submit" disabled={busy || !(names[index] || '').trim()}><UserPlus size={14}/>저장</button>

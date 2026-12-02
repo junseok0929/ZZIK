@@ -8,6 +8,22 @@ import type { Album, Photo, User, Version } from './types';
 import WhoIsThis from './WhoIsThis';
 import './Editor.css';
 
+type Adjust = { warmth: number; skin_tone: number; skin_smooth: number; face_slim: number };
+const NO_ADJUST: Adjust = { warmth: 0, skin_tone: 0, skin_smooth: 0, face_slim: 0 };
+const adjustOf = (version?: Version): Adjust => ({ warmth: version?.warmth ?? 0, skin_tone: version?.skin_tone ?? 0, skin_smooth: version?.skin_smooth ?? 0, face_slim: version?.face_slim ?? 0 });
+const sameAdjust = (a: Adjust, b: Adjust) => (Object.keys(NO_ADJUST) as (keyof Adjust)[]).every(key => a[key] === b[key]);
+// Skin and face sliders: name, label, range, what the ends mean. Shown as -100..100 or 0..100.
+const RETOUCH: { key: keyof Adjust; label: string; min: number; ends: [string, string] }[] = [
+  { key: 'warmth', label: '색온도', min: -1, ends: ['차갑게', '따뜻하게'] },
+  { key: 'skin_tone', label: '피부 톤', min: -1, ends: ['어둡게', '밝게'] },
+  { key: 'skin_smooth', label: '피부 매끈하게', min: 0, ends: ['그대로', '매끈하게'] },
+  { key: 'face_slim', label: '얼굴 갸름하게', min: 0, ends: ['그대로', '갸름하게'] },
+];
+function adjustSummary(version: Version) {
+  const parts = RETOUCH.filter(item => (version[item.key] ?? 0) !== 0).map(item => `${item.label} ${Math.round((version[item.key] ?? 0) * 100)}`);
+  return parts.length ? ` · ${parts.join(' · ')}` : '';
+}
+
 type DetailPhoto = Photo & { uploader_id?: string; analysis_metadata?: Record<string, unknown> };
 type EditorProps = { photoId: string; album: Album; user: User; onClose: () => void; onChanged?: () => void; onDeleted?: (photoId: string) => void };
 type Tab = 'edit' | 'review' | 'info';
@@ -25,6 +41,7 @@ export default function Editor({ photoId, album, user, onClose, onChanged, onDel
   const [tab, setTab] = useState<Tab>('edit');
   const [brightness, setBrightness] = useState(1);
   const [saturation, setSaturation] = useState(1);
+  const [adjust, setAdjust] = useState<Adjust>(NO_ADJUST);
   const [versionName, setVersionName] = useState('');
   const [compare, setCompare] = useState(false);
   const [split, setSplit] = useState(50);
@@ -50,7 +67,8 @@ export default function Editor({ photoId, album, user, onClose, onChanged, onDel
   const dialog = useRef<HTMLDivElement>(null);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
-  const dirty = brightness !== (selected?.brightness ?? 1) || saturation !== (selected?.saturation ?? 1);
+  const dirty = brightness !== (selected?.brightness ?? 1) || saturation !== (selected?.saturation ?? 1) || !sameAdjust(adjust, adjustOf(selected));
+  const untouched = brightness === 1 && saturation === 1 && sameAdjust(adjust, NO_ADJUST);
   const busyRef = useRef(false);
 
   useEffect(() => {
@@ -78,7 +96,7 @@ export default function Editor({ photoId, album, user, onClose, onChanged, onDel
     setPurpose(photo.purpose || 'undecided');
     if (photo.final_version_id) {
       const final = photo.versions?.find(v => v.id === photo.final_version_id);
-      if (final) { setSelectedId(final.id); setBrightness(final.brightness); setSaturation(final.saturation); }
+      if (final) { setSelectedId(final.id); setBrightness(final.brightness); setSaturation(final.saturation); setAdjust(adjustOf(final)); }
     }
   }, [photo]);
 
@@ -86,13 +104,13 @@ export default function Editor({ photoId, album, user, onClose, onChanged, onDel
   useEffect(() => {
     setRenderedUrl(null);
     setPreviewError(null);
-    if (deleting || !photo || !dirty || (brightness === 1 && saturation === 1)) { setRendering(false); return; }
+    if (deleting || !photo || !dirty || untouched) { setRendering(false); return; }
     const controller = new AbortController();
     let objectUrl: string | undefined;
     setRendering(true);
     const timer = window.setTimeout(async () => {
       try {
-        const blob = await api<Blob>(`/photos/${photoId}/preview`, { method: 'POST', body: JSON.stringify({ brightness, saturation }), signal: controller.signal });
+        const blob = await api<Blob>(`/photos/${photoId}/preview`, { method: 'POST', body: JSON.stringify({ brightness, saturation, ...adjust }), signal: controller.signal });
         if (controller.signal.aborted) return;
         objectUrl = URL.createObjectURL(blob);
         setRenderedUrl(objectUrl);
@@ -100,7 +118,7 @@ export default function Editor({ photoId, album, user, onClose, onChanged, onDel
       finally { if (!controller.signal.aborted) setRendering(false); }
     }, 300);
     return () => { window.clearTimeout(timer); controller.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); };
-  }, [photoId, !!photo, brightness, saturation, selectedId, dirty, deleting]);
+  }, [photoId, !!photo, brightness, saturation, adjust, selectedId, dirty, deleting]);
 
   async function act(task: () => Promise<unknown>, success: string | ((result: unknown) => string)) {
     if (busyRef.current) return;
@@ -112,18 +130,18 @@ export default function Editor({ photoId, album, user, onClose, onChanged, onDel
   }
 
   function chooseVersion(version?: Version) {
-    setSelectedId(version?.id || null); setBrightness(version?.brightness ?? 1); setSaturation(version?.saturation ?? 1);
+    setSelectedId(version?.id || null); setBrightness(version?.brightness ?? 1); setSaturation(version?.saturation ?? 1); setAdjust(adjustOf(version));
     setVersionName(''); setConfirmed(false); setShowOriginal(false); setNotice(''); setError(null);
   }
 
   function saveVersion() {
     void act(async () => {
-      const saved = await post<Version>(`/photos/${photoId}/versions`, { name: versionName.trim() || `보정본 ${Math.max(0, ...versions.map(v => v.number)) + 1}`, parent_id: selectedId, brightness, saturation });
+      const saved = await post<Version>(`/photos/${photoId}/versions`, { name: versionName.trim() || `보정본 ${Math.max(0, ...versions.map(v => v.number)) + 1}`, parent_id: selectedId, brightness, saturation, ...adjust });
       setSelectedId(saved.id); setVersionName(''); setConfirmed(false); setTab('review');
     }, '새 보정본을 저장했어요.');
   }
 
-  const resultUrl = photo ? (brightness === 1 && saturation === 1 ? photo.display_url : renderedUrl || selected?.preview_url || photo.display_url) : '';
+  const resultUrl = photo ? (untouched ? photo.display_url : renderedUrl || selected?.preview_url || photo.display_url) : '';
   const selectedTitle = selected?.name || '원본';
   const personTargets = (photo?.people || []).filter(person => !!person.user_id);
   const missingAccounts = (photo?.people || []).filter(person => !person.user_id);
@@ -197,7 +215,7 @@ export default function Editor({ photoId, album, user, onClose, onChanged, onDel
         <section className="editor-filmstrip" aria-label="사진 보정 이력">
           <div className="editor-filmstrip-title"><span>보정본</span><small>{versions.length}개</small></div>
           <div className="editor-version-list"><button className={`editor-version ${!selectedId ? 'active' : ''}`} aria-pressed={!selectedId} onClick={() => chooseVersion()}><span className="editor-version-thumb"><img src={photo.thumbnail_url} alt="원본 썸네일"/>{!selectedId && <i><Check size={12}/></i>}</span><strong>원본</strong></button>
-            {[...versions].sort((a, b) => a.number - b.number).map(version => <button key={version.id} title={`${version.name} · ${version.author.name} · ${timeLabel(version.created_at)} · 밝기 ${Math.round(version.brightness * 100)}% · 채도 ${Math.round(version.saturation * 100)}%`} className={`editor-version ${selectedId === version.id ? 'active' : ''}`} aria-pressed={selectedId === version.id} onClick={() => chooseVersion(version)}><span className="editor-version-thumb"><img src={version.preview_url} alt={`${version.name} 썸네일`} loading="lazy"/>{version.is_final ? <em>최종본</em> : selectedId === version.id && <i><Check size={12}/></i>}</span><strong>{version.name}</strong><small>{version.author.name} · {timeLabel(version.created_at)}</small><small>밝기 {Math.round(version.brightness * 100)}% · 채도 {Math.round(version.saturation * 100)}%</small></button>)}
+            {[...versions].sort((a, b) => a.number - b.number).map(version => <button key={version.id} title={`${version.name} · ${version.author.name} · ${timeLabel(version.created_at)} · 밝기 ${Math.round(version.brightness * 100)}% · 채도 ${Math.round(version.saturation * 100)}%`} className={`editor-version ${selectedId === version.id ? 'active' : ''}`} aria-pressed={selectedId === version.id} onClick={() => chooseVersion(version)}><span className="editor-version-thumb"><img src={version.preview_url} alt={`${version.name} 썸네일`} loading="lazy"/>{version.is_final ? <em>최종본</em> : selectedId === version.id && <i><Check size={12}/></i>}</span><strong>{version.name}</strong><small>{version.author.name} · {timeLabel(version.created_at)}</small><small>밝기 {Math.round(version.brightness * 100)}% · 채도 {Math.round(version.saturation * 100)}%{adjustSummary(version)}</small></button>)}
           </div>
         </section>
         {selected && selected.review_requested && !selected.needs_review && tab !== 'review' && <div className="editor-mobile-review">
@@ -213,10 +231,15 @@ export default function Editor({ photoId, album, user, onClose, onChanged, onDel
         <div className="editor-panel-scroll">
           {error && <ErrorBox error={error}/>} {notice && <div className="editor-notice" role="status"><CheckCircle2 size={17}/>{notice}</div>}
           {tab === 'edit' && <>
-            <div className="editor-section-heading"><h3>보정</h3><button className="editor-text-button" onClick={() => { setBrightness(1); setSaturation(1); }}><RotateCcw size={13}/>초기화</button></div>
+            <div className="editor-section-heading"><h3>보정</h3><button className="editor-text-button" onClick={() => { setBrightness(1); setSaturation(1); setAdjust(NO_ADJUST); }}><RotateCcw size={13}/>초기화</button></div>
             <div className="editor-adjustment"><label htmlFor="photo-brightness"><span><SunMedium size={19}/>밝기</span><output htmlFor="photo-brightness">{Math.round(brightness * 100)}%</output></label><input id="photo-brightness" type="range" min="0.25" max="2" step="0.01" value={brightness} onChange={event => { setBrightness(Number(event.target.value)); setShowOriginal(false); }}/><div className="editor-range-labels"><span>어둡게</span><span>기본 100%</span><span>밝게</span></div></div>
             <div className="editor-adjustment"><label htmlFor="photo-saturation"><span><Palette size={19}/>채도</span><output htmlFor="photo-saturation">{Math.round(saturation * 100)}%</output></label><input id="photo-saturation" type="range" min="0" max="2" step="0.01" value={saturation} onChange={event => { setSaturation(Number(event.target.value)); setShowOriginal(false); }}/><div className="editor-range-labels"><span>차분하게</span><span>기본 100%</span><span>선명하게</span></div></div>
-            <div className="editor-base-version"><History size={17}/><div><strong>{selected ? `기준 · ${selected.name}` : '기준 · 원본'}</strong>{selected && <p>{selected.author.name} · {timeLabel(selected.created_at)}</p>}{selected && <small>밝기 {Math.round(selected.brightness * 100)}% · 채도 {Math.round(selected.saturation * 100)}%</small>}</div></div>
+            {!isBrowserDemo && <>
+              <h4 className="editor-subheading">피부·얼굴</h4>
+              {RETOUCH.map(item => <div className="editor-adjustment" key={item.key}><label htmlFor={`photo-${item.key}`}><span>{item.label}</span><output htmlFor={`photo-${item.key}`}>{Math.round(adjust[item.key] * 100)}</output></label><input id={`photo-${item.key}`} type="range" min={item.min} max="1" step="0.05" value={adjust[item.key]} onChange={event => { const value = Number(event.target.value); setAdjust(old => ({ ...old, [item.key]: value })); setShowOriginal(false); }}/><div className="editor-range-labels"><span>{item.ends[0]}</span><span>기본 0</span><span>{item.ends[1]}</span></div></div>)}
+              <p className="editor-help">피부 톤·매끈하게는 얼굴 주변의 피부색 부분에, 갸름하게는 서버가 찾은 얼굴의 볼과 턱선에 적용돼요. 사람이 함께 나온 사진은 승인받을 때 꼭 확인해 주세요.</p>
+            </>}
+            <div className="editor-base-version"><History size={17}/><div><strong>{selected ? `기준 · ${selected.name}` : '기준 · 원본'}</strong>{selected && <p>{selected.author.name} · {timeLabel(selected.created_at)}</p>}{selected && <small>밝기 {Math.round(selected.brightness * 100)}% · 채도 {Math.round(selected.saturation * 100)}%{adjustSummary(selected)}</small>}</div></div>
             <form className="editor-save-form" onSubmit={event => { event.preventDefault(); saveVersion(); }}><label htmlFor="version-name">새 보정본 이름 <span>선택</span></label><input id="version-name" maxLength={80} value={versionName} onChange={event => setVersionName(event.target.value)} placeholder="보정본 이름"/><button className="editor-button primary full" disabled={busy || rendering} type="submit">{busy ? <LoaderCircle size={17} className="spin"/> : <Check size={17}/>}새 보정본 저장</button></form>
           </>}
           {tab === 'review' && <>

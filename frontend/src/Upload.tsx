@@ -1,10 +1,24 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Check, CloudUpload, FileImage, LoaderCircle, RotateCcw, X } from 'lucide-react';
+import { AlertCircle, Check, CloudUpload, FileImage, LoaderCircle, RotateCcw, ScanFace, X } from 'lucide-react';
 import { api, isBrowserDemo, newId } from './api';
 import { Modal } from './ui';
+import type { Photo } from './types';
 
-type Entry = { id: string; file: File; url?: string; state: 'waiting' | 'uploading' | 'success' | 'failed'; error?: string; retryable: boolean };
+type Analysis = { status: string; faces: number; unknown: number; names: string[]; error?: string };
+type Entry = { id: string; file: File; url?: string; state: 'waiting' | 'uploading' | 'success' | 'failed'; error?: string; retryable: boolean; photoId?: string; analysis?: Analysis };
+const analysing = (entry: Entry) => !!entry.photoId && (!entry.analysis || ['pending', 'processing'].includes(entry.analysis.status));
+const analysisOf = (photo: Photo): Analysis => ({ status: photo.analysis_status, faces: photo.face_count, unknown: photo.unknown_faces,
+  names: photo.people.map(person => person.name), error: photo.analysis_error?.replace(/^[A-Z_]+:\s*/, '') });
+
+function analysisText(analysis: Analysis) {
+  if (analysis.status === 'failed') return `분석 실패${analysis.error ? ` · ${analysis.error}` : ''} · 사진에서 다시 분석할 수 있어요`;
+  if (analysis.status !== 'completed') return 'Claude가 사진을 분석하는 중…';
+  const parts = [analysis.faces ? `사람 ${analysis.faces}명` : '사람 없음'];
+  if (analysis.names.length) parts.push(`${analysis.names.join('·')} 찾음`);
+  if (analysis.unknown) parts.push(`이름 확인할 얼굴 ${analysis.unknown}명`);
+  return `분석 완료 · ${parts.join(' · ')}`;
+}
 const MAX_FILE_SIZE = 25 * 1024 * 1024;
 // Windows Chrome often reports HEIC with an empty type, so the extension counts too.
 const isHeic = (file: File) => /^image\/hei[cf]/i.test(file.type) || /\.hei[cf]$/i.test(file.name);
@@ -34,6 +48,23 @@ export default function Upload({ albumId, onClose }: { albumId: string; onClose:
     mounted.current = true;
     return () => { mounted.current = false; controllerRef.current?.abort(); urls.current.forEach(url => URL.revokeObjectURL(url)); urls.current.clear(); };
   }, []);
+
+  // Follow each saved photo until its first analysis finishes, while this window is open.
+  const pendingIds = entries.filter(analysing).map(entry => entry.photoId!).join(',');
+  useEffect(() => {
+    if (!pendingIds) return;
+    const timer = setInterval(async () => {
+      const ids = pendingIds.split(',').slice(0, 12);
+      const results = await Promise.all(ids.map(id => api<Photo>(`/photos/${id}`).catch(() => null)));
+      if (!mounted.current) return;
+      setEntries(current => current.map(entry => {
+        const photo = results.find(result => result?.id === entry.photoId);
+        return photo ? { ...entry, analysis: analysisOf(photo) } : entry;
+      }));
+      if (results.some(photo => photo && !['pending', 'processing'].includes(photo.analysis_status))) void client.invalidateQueries({ queryKey: ['photos'] });
+    }, 2500);
+    return () => clearInterval(timer);
+  }, [pendingIds, client]);
 
   function add(list: FileList | File[] | null) {
     if (!list || runningRef.current) return;
@@ -65,8 +96,8 @@ export default function Upload({ albumId, onClose }: { albumId: string; onClose:
         update(entry.id, { state: 'uploading', error: undefined });
         const data = new FormData(); data.append('file', entry.file); data.append('request_id', entry.id);
         try {
-          await api(`/albums/${albumId}/photos`, { method: 'POST', body: data, signal: controller.signal });
-          update(entry.id, { state: 'success', retryable: false });
+          const photo = await api<Photo>(`/albums/${albumId}/photos`, { method: 'POST', body: data, signal: controller.signal });
+          update(entry.id, isBrowserDemo ? { state: 'success', retryable: false } : { state: 'success', retryable: false, photoId: photo.id, analysis: analysisOf(photo) });
         } catch (error) {
           update(entry.id, controller.signal.aborted ? { state: 'waiting', error: '전송을 멈췄어요. 다시 올려도 중복 저장되지 않아요.' } : { state: 'failed', error: (error as Error).message });
         }
@@ -92,6 +123,8 @@ export default function Upload({ albumId, onClose }: { albumId: string; onClose:
   const retryable = entries.some(entry => entry.state === 'failed' && entry.retryable);
   const waiting = entries.some(entry => entry.state === 'waiting');
   const percentage = entries.length ? Math.round(successes / entries.length * 100) : 0;
+  const analysed = entries.filter(entry => entry.analysis && !analysing(entry)).length;
+  const tracked = entries.filter(entry => entry.photoId).length;
 
   return <Modal title="사진 올리기" onClose={onClose} closeDisabled={running}>
     <div className={`drop-zone ${drag ? 'drag' : ''}`} onDragOver={event => { event.preventDefault(); if (!running) setDrag(true); }} onDragLeave={event => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDrag(false); }} onDrop={event => { event.preventDefault(); setDrag(false); add(event.dataTransfer.files); }}>
@@ -100,16 +133,16 @@ export default function Upload({ albumId, onClose }: { albumId: string; onClose:
       <input ref={files} aria-label="업로드할 사진" type="file" accept={ACCEPT} multiple hidden disabled={running} onChange={event => { add(event.target.files); event.target.value = ''; }}/>
     </div>
     {entries.length > 0 && <>
-      <div className="upload-progress" role="status"><span>총 {entries.length}장 중 {successes}장 저장 완료</span><strong>{percentage}%</strong></div>
+      <div className="upload-progress" role="status"><span>총 {entries.length}장 중 {successes}장 저장 완료{tracked > 0 && ` · ${analysed}장 분석 완료`}</span><strong>{percentage}%</strong></div>
       <div className="progress-track" role="progressbar" aria-label="사진 저장 진행률" aria-valuemin={0} aria-valuemax={entries.length} aria-valuenow={successes}><i style={{ width: `${percentage}%` }}/></div>
       <div className="upload-list">{entries.map(entry => <div className="upload-entry" key={entry.id}>
         {entry.url ? <img src={entry.url} alt="" onError={event => { event.currentTarget.style.visibility = 'hidden'; }}/> : <FileImage size={34} aria-hidden="true"/>}
-        <div><strong>{entry.file.name}</strong><small className={entry.state === 'failed' ? 'text-error' : ''}>{entry.error || ({ waiting: '업로드 대기 중', uploading: '안전하게 저장하는 중…', success: '저장 완료 · 분석은 별도로 진행돼요', failed: '업로드 실패' })[entry.state]}</small></div>
-        {entry.state === 'uploading' ? <LoaderCircle className="spin" size={18} aria-label="업로드 중"/> : entry.state === 'success' ? <Check className="text-green" size={20} aria-label="저장 완료"/> : <button aria-label={`${entry.file.name} 제외`} className="icon-button" disabled={running} onClick={() => exclude(entry)}><X size={17}/></button>}
+        <div><strong>{entry.file.name}</strong><small className={entry.state === 'failed' || entry.analysis?.status === 'failed' ? 'text-error' : ''}>{entry.error || (entry.analysis ? analysisText(entry.analysis) : ({ waiting: '업로드 대기 중', uploading: '안전하게 저장하는 중…', success: '저장 완료', failed: '업로드 실패' })[entry.state])}</small></div>
+        {entry.state === 'uploading' ? <LoaderCircle className="spin" size={18} aria-label="업로드 중"/> : analysing(entry) ? <ScanFace className="pulse-icon" size={19} aria-label="분석 중"/> : entry.analysis?.status === 'failed' ? <AlertCircle className="text-error" size={19} aria-label="분석 실패"/> : entry.state === 'success' ? <Check className="text-green" size={20} aria-label={entry.analysis ? '분석 완료' : '저장 완료'}/> : <button aria-label={`${entry.file.name} 제외`} className="icon-button" disabled={running} onClick={() => exclude(entry)}><X size={17}/></button>}
       </div>)}</div>
     </>}
     {message && <p className="small-text muted" role="status">{message}</p>}
-    <div className="panel-note"><FileImage size={16}/><span>한 번에 최대 3장씩 전송해요. 재시도해도 같은 사진이 중복 저장되지 않아요.</span></div>
+    <div className="panel-note"><FileImage size={16}/><span>한 번에 최대 3장씩 전송해요. 재시도해도 같은 사진이 중복 저장되지 않아요.{!isBrowserDemo && ' 저장된 사진은 바로 Claude가 분석해요. 창을 닫아도 분석은 계속돼요.'}</span></div>
     <footer className="modal-footer">
       {running ? <button className="button secondary" onClick={() => controllerRef.current?.abort()}>전송 중단</button> : <>
         {retryable && <button className="button secondary" onClick={() => void upload(true)}><RotateCcw size={16}/>실패한 사진 재시도</button>}

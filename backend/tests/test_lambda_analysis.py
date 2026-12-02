@@ -191,6 +191,7 @@ def test_handler_calls_claude_and_retries_until_photo_exists(monkeypatch):
         return FakeResponse(b'{"status": "completed"}')
 
     monkeypatch.setattr(handler.urllib.request, 'urlopen', fake_urlopen)
+    monkeypatch.setenv('CLAUDE_TEMPERATURE', '0')  # left over in old deployments; must be ignored
     handler.lambda_handler(event('moacut/albums/a1/photos/p1/display.jpg'), None)
     claude = calls[0]
     assert 'temperature' not in claude[1] and claude[1]['messages'][0]['content'][0]['type'] == 'image'

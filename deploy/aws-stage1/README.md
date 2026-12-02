@@ -81,7 +81,7 @@ aws lambda put-function-concurrency --function-name kmu-proj-06-zzik-analyze --r
 - 수업 계정 주의: 만들 때 `--tags` 를 붙이면 `lambda:TagResource` 거부로 생성이 실패한다. 태그 없이 만든 뒤 콘솔 Lambda → Configuration → Tags → Manage tags 에서 `username=kmu-proj-06`, `group=kmu-proj` 를 붙인다. 태그가 없으면 `ControlOnlyOwnResources` 정책 때문에 만든 함수도 조회·수정할 수 없다.
 - `--environment` 는 환경 변수 전체를 덮어쓴다. 비밀값이 아닌 `RESULT_URL`·`CLAUDE_MODEL` 등을 먼저 넣고, `CLAUDE_API_KEY`·`INTERNAL_API_TOKEN` 은 마지막에 콘솔(Configuration → Environment variables)에서 추가한다. 터미널 기록에도 남지 않는다.
 - `CLAUDE_MODEL` 은 받은 키로 쓸 수 있는 모델 이름으로 맞춘다. 최신 모델 이름은 https://docs.claude.com 에서 확인한다.
-- `CLAUDE_TEMPERATURE` 는 넣지 않는다. Claude 5.x 모델(claude-haiku-5-5 포함)은 기본값이 아닌 `temperature` 를 400 Bad Request로 거절한다.
+- `temperature` 는 보내지 않는다(`CLAUDE_TEMPERATURE` 가 있어도 무시). Claude 5.x 모델(claude-haiku-5-5 포함)은 기본값이 아닌 `temperature` 를 400 Bad Request로 거절한다.
 
 ## 7. S3 → Lambda 트리거
 

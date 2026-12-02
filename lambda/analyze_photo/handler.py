@@ -8,7 +8,7 @@
   RESULT_URL           예: http://<EC2 공인 IP>/api/internal/analysis-results (필수)
   INTERNAL_API_TOKEN   EC2 .env 의 INTERNAL_API_TOKEN 과 같은 값 (필수)
   CLAUDE_MODEL         기본 claude-haiku-5-5
-  CLAUDE_TEMPERATURE   기본 빈 값(보내지 않음). Claude 5.x 모델은 기본값이 아닌 temperature를 400으로 거절한다
+  (CLAUDE_TEMPERATURE는 쓰지 않는다. Claude 5.x 모델은 temperature를 400으로 거절한다)
 """
 from __future__ import annotations
 
@@ -65,10 +65,7 @@ def claude_classify(image: bytes) -> dict:
             {'type': 'text', 'text': PROMPT},
         ]}],
     }
-    # Claude 5.x models reject non-default temperature (400), so it is only sent when set explicitly.
-    temperature = os.environ.get('CLAUDE_TEMPERATURE', '')
-    if temperature != '':
-        body['temperature'] = float(temperature)
+    # No temperature: Claude 5.x models reject it with a 400 (CLAUDE_TEMPERATURE is ignored).
     request = urllib.request.Request(CLAUDE_URL, data=json.dumps(body).encode(), method='POST', headers={
         'content-type': 'application/json',
         'x-api-key': os.environ['CLAUDE_API_KEY'],

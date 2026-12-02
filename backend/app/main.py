@@ -10,7 +10,7 @@ from typing import Literal
 from urllib.parse import quote
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import Depends, FastAPI, File, Form, Query, Request, Response, UploadFile
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Query, Request, Response, UploadFile
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session as DBSession
 
 from .config import settings
 from .db import get_db
-from . import faces as face_ai, server_info
+from . import faces as face_ai, quality as photo_quality, server_info
 from .image_service import ImageError, convert_upload, crop_face, inspect_image, prepare_image, render_cache_key, render_image, similar_groups, thumbnail_image
 from .models import *
 from .schemas import *
@@ -409,7 +409,8 @@ def upload_photo(db,album_id,user,data,filename,content_type,request_id):
     if existing:
         if existing.original_hash!=meta['sha256']: fail(409,'UPLOAD_ID_REUSED','다른 파일에는 새 업로드 요청 ID를 사용해 주세요.')
         return existing
-    p=Photo(id=uid(),album_id=album_id,uploader_id=user.id,request_id=request_id,filename=Path(filename or 'photo.jpg').name[:255],
+    quality=photo_quality.safe_metrics(data,filename)  # for AI Best Pick; {} if it fails
+    p=Photo(id=uid(),album_id=album_id,uploader_id=user.id,request_id=request_id,filename=Path(filename or 'photo.jpg').name[:255],quality=quality,
             original_hash=meta['sha256'],mime=meta['mime'],width=meta['width'],height=meta['height'],byte_size=len(data),
             captured_at=meta.get('captured_at'),capture_timezone=meta.get('capture_timezone'),latitude=meta.get('latitude'),longitude=meta.get('longitude'))
     prefix=f'albums/{album_id}/photos/{p.id}'
@@ -593,6 +594,7 @@ class FaceBoxIn(BaseModel):
 class FaceIn(BaseModel):
     box: FaceBoxIn
     description: str = Field(default='', max_length=80)
+    eyes_open: bool | None = None  # None: Claude could not tell (sunglasses, side view)
 
 
 class AnalysisResultIn(BaseModel):
@@ -648,7 +650,7 @@ def receive_analysis_result(body:AnalysisResultIn,request:Request,db:DBSession=D
         faces=[]
         for face,vector in zip(body.people,vectors):
             box=face.box.model_dump()
-            entry={'box':box,'person_id':None,'similarity':None,'source':'claude','description':face.description.strip()}
+            entry={'box':box,'person_id':None,'similarity':None,'source':'claude','description':face.description.strip(),'eyes_open':face.eyes_open}
             if vector: entry['embedding']=vector
             match=max(old,key=lambda f:box_overlap(f.get('box') or {},box),default=None)
             if match and box_overlap(match.get('box') or {},box)>=.4:
@@ -825,8 +827,9 @@ def label_face(photo_id:str,index:int,body:FaceLabel,user=Depends(auth),db:DBSes
 
 
 @app.post('/api/photos/{photo_id}/reanalyze')
-def reanalyze(photo_id:str,user=Depends(auth),db:DBSession=Depends(get_db)):
+def reanalyze(photo_id:str,background:BackgroundTasks,user=Depends(auth),db:DBSession=Depends(get_db)):
     p=get_photo(db,photo_id,user,lock=True)
+    if not p.quality: background.add_task(photo_quality.fill_later,db.get_bind(),[p.id])
     if p.analysis_status not in {'failed','completed'}: fail(409,'ANALYSIS_ALREADY_QUEUED','이미 분석을 진행하고 있어요.')
     if not queue_failed_analysis(db,p,('failed','completed')): fail(409,'ANALYSIS_ALREADY_QUEUED','이미 분석을 다시 진행하고 있어요.')
     db.commit()
@@ -854,11 +857,18 @@ def album_analysis_status(album_id:str,user=Depends(auth),db:DBSession=Depends(g
             'oldest_pending_at':oldest_pending_at}
 
 
+def fill_missing_quality(background,db,photos):
+    """Photos uploaded before quality values were computed at upload get them after the response."""
+    ids=[photo.id for photo in photos if not photo.quality]
+    if ids: background.add_task(photo_quality.fill_later,db.get_bind(),ids)
+
+
 @app.post('/api/albums/{album_id}/reanalyze-failed')
-def reanalyze_album_failures(album_id:str,user=Depends(auth),db:DBSession=Depends(get_db)):
+def reanalyze_album_failures(album_id:str,background:BackgroundTasks,user=Depends(auth),db:DBSession=Depends(get_db)):
     membership(db,album_id,user)
     photos=db.scalars(select(Photo).where(Photo.album_id==album_id,Photo.analysis_status=='failed')
                       .order_by(Photo.id).with_for_update().execution_options(populate_existing=True)).all()
+    fill_missing_quality(background,db,photos)
     queued=[photo for photo in photos if queue_failed_analysis(db,photo)]
     db.commit()
     trigger_lambda_analysis(queued)
@@ -866,11 +876,12 @@ def reanalyze_album_failures(album_id:str,user=Depends(auth),db:DBSession=Depend
 
 
 @app.post('/api/albums/{album_id}/reanalyze')
-def reanalyze_selected(album_id:str,body:PhotoIds,user=Depends(auth),db:DBSession=Depends(get_db)):
+def reanalyze_selected(album_id:str,body:PhotoIds,background:BackgroundTasks,user=Depends(auth),db:DBSession=Depends(get_db)):
     """Re-run analysis for the photos picked in the library; ones still being analysed are skipped."""
     membership(db,album_id,user)
     photos=db.scalars(select(Photo).where(Photo.album_id==album_id,Photo.id.in_(set(body.photo_ids)))
                       .order_by(Photo.id).with_for_update().execution_options(populate_existing=True)).all()
+    fill_missing_quality(background,db,photos)
     queued=[photo for photo in photos if queue_failed_analysis(db,photo,('failed','completed'))]
     db.commit()
     trigger_lambda_analysis(queued)

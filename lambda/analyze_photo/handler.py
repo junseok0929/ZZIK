@@ -35,9 +35,10 @@ PROMPT = (
     '{"scene": "장면을 나타내는 한국어 단어 하나 (예: 바다, 산, 음식, 카페, 야경, 노을, 도시, 실내)",'
     ' "tags": ["사진 속 대상을 나타내는 한국어 단어, 최대 5개"],'
     ' "people_count": 사진에 보이는 사람 수 (정수),'
-    ' "people": [{"box": [left, top, width, height], "description": "위치와 옷차림 등 짧은 한국어 설명"}]}\n'
+    ' "people": [{"box": [left, top, width, height], "description": "위치와 옷차림 등 짧은 한국어 설명", "eyes_open": true}]}\n'
     'people에는 얼굴이 보이는 사람을 왼쪽부터 최대 20명 넣으세요. box는 그 사람의 얼굴(머리)을 감싸는 상자이고,'
     ' 사진 너비·높이에 대한 0~1 비율입니다. 얼굴이 보이는 사람이 없으면 빈 배열로 두세요.\n'
+    'eyes_open은 두 눈을 뜨고 있으면 true, 감았거나 깜빡이는 중이면 false, 선글라스·옆모습 등으로 알 수 없으면 null입니다.\n'
     '사람이 누구인지, 이름이나 신원은 추측하지 마세요.'
 )
 MAX_PEOPLE = 20
@@ -54,8 +55,10 @@ RESULT_SCHEMA = {
             'properties': {
                 'box': {'type': 'array', 'items': {'type': 'number'}},
                 'description': {'type': 'string'},
+                # null when Claude can't tell (sunglasses, side view); closed eyes rank a photo lower in Best Pick.
+                'eyes_open': {'anyOf': [{'type': 'boolean'}, {'type': 'null'}]},
             },
-            'required': ['box', 'description'],
+            'required': ['box', 'description', 'eyes_open'],
             'additionalProperties': False,
         }},
     },
@@ -139,9 +142,11 @@ def parse_people(raw) -> list[dict]:
         if width <= 0.005 or height <= 0.005:
             continue
         description = str(item.get('description') or '').strip()[:80]
+        eyes_open = item.get('eyes_open')
         faces.append({'box': {'left': round(left, 4), 'top': round(top, 4),
                               'width': round(width, 4), 'height': round(height, 4)},
-                      'description': description})
+                      'description': description,
+                      'eyes_open': eyes_open if isinstance(eyes_open, bool) else None})
         if len(faces) == MAX_PEOPLE:
             break
     return faces

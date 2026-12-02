@@ -142,3 +142,15 @@ EC2를 중지했다가 켜면 공인 IP가 바뀐다. 그때는 `.env` 의 `ALLO
 밝기·채도 외에 색온도, 피부 톤, 피부 매끈하게, 얼굴 갸름하게를 보정본에 저장한다(`versions` 테이블, 마이그레이션 0004).
 피부 보정은 얼굴 주변의 피부색 영역에만, 얼굴 갸름하게는 OpenCV가 찾은 얼굴의 볼·턱선에만 적용한다. 얼굴 모델이 없으면 갸름하게는 건너뛴다.
 원본 크기 다운로드는 t3.small에서 몇 초 걸릴 수 있지만, 한 번 만든 결과는 S3에 캐시된다.
+
+## 추천 후보(AI Best Pick)
+
+Lambda 모드에서는 worker가 분석을 건너뛰므로, 비슷한 사진 묶기에 쓰는 품질 값(흔들림·노출·perceptual hash)을 업로드 때 EC2에서 Pillow로 계산한다(외부 호출 없음).
+눈 감음(`eyes_open`)은 Claude가 얼굴마다 true/false/null로 알려 준다. 품질 값이 없는 예전 사진은 "다시 분석"하면 응답 뒤에 채워지고, 한 번에 채우려면:
+
+```
+docker compose cp scripts/backfill_quality.py api:/tmp/backfill_quality.py
+docker compose exec api python /tmp/backfill_quality.py --album <앨범 ID>   # 또는 --all
+```
+
+대상 장수를 보여 주고 `y` 를 입력해야 시작한다.

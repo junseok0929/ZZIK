@@ -158,7 +158,7 @@ def test_parse_people_clamps_and_drops_bad_boxes(monkeypatch):
         {'box': [0.2, 0.2, 0, 0.1]}, {'box': 'x'}, 'nope', {'box': [0.1, 0.1, 0.1]}]})
     result = handler.parse_result(text)
     assert result['people'] == [{'box': {'left': 0.9, 'top': 0.0, 'width': 0.1, 'height': 0.3},
-                                 'description': '오른쪽 끝'}]
+                                 'description': '오른쪽 끝', 'eyes_open': None}]
     assert result['people_count'] == 1
 
 
@@ -390,3 +390,131 @@ def test_handler_posts_to_address_published_by_server(monkeypatch):
     objects['moacut/system/server.json'] = b'{"result_url": "http://evil/steal"}'
     handler.lambda_handler(event('moacut/albums/a1/photos/p1/display.jpg'), None)
     assert urls[-1] == 'http://ec2/api/internal/analysis-results'
+
+
+# --- AI Best Pick in Lambda mode: quality at upload, eyes_open from Claude ------------------------
+
+def burst_shot(noisy=False):
+    """Two frames of the same moment: same picture, one with a little extra detail (sharper)."""
+    from PIL import Image
+    image = Image.new('RGB', (96, 64))
+    for x in range(96):
+        for y in range(64):
+            image.putpixel((x, y), (40 + x * 2, 30 + y * 3, 120))
+    if noisy:
+        for i in range(0, 96, 3):
+            image.putpixel((i, (i * 7) % 64), (150, 150, 150))  # detail, not blown-out white
+    out = io.BytesIO(); image.save(out, 'PNG'); return out.getvalue()
+
+
+def upload_bytes(client, album, name, data):
+    response = client.post(f"/api/albums/{album['id']}/photos", data={'request_id': 'req-' + name},
+                           files={'file': (name + '.png', data, 'image/png')})
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def set_photo(factory, photo_id, **values):
+    with factory() as db:
+        photo = db.get(Photo, photo_id)
+        for key, value in values.items():
+            setattr(photo, key, value)
+        db.commit()
+
+
+def face(eyes_open):
+    return [{'box': {'left': .3, 'top': .2, 'width': .2, 'height': .3}, 'description': '가운데', 'eyes_open': eyes_open}]
+
+
+def test_upload_fills_quality_in_lambda_mode(lambda_mode):
+    owner, _, _, album, samples, _, _ = lambda_mode
+    photo = post_photo(owner, album, samples, 'landscape')
+    quality = owner.get(f"/api/photos/{photo['id']}").json()['quality']
+    assert quality['perceptual_hash'] and 'sharpness' in quality and 'clipped_fraction' in quality
+    assert not worker.process_one()  # nothing left for the worker in Lambda mode
+
+
+def test_burst_is_grouped_and_closed_eyes_rank_lower(lambda_mode):
+    from datetime import datetime, timedelta, timezone
+    owner, _, _, album, _, factory, _ = lambda_mode
+    sharp = upload_bytes(owner, album, 'burst-sharp', burst_shot(noisy=True))
+    soft = upload_bytes(owner, album, 'burst-soft', burst_shot())
+    other = upload_bytes(owner, album, 'later', burst_shot())  # same picture but 10 minutes later
+    taken = datetime(2026, 7, 1, 10, 0, tzinfo=timezone.utc)
+    set_photo(factory, sharp['id'], captured_at=taken)
+    set_photo(factory, soft['id'], captured_at=taken + timedelta(seconds=60))
+    set_photo(factory, other['id'], captured_at=taken + timedelta(minutes=10))
+    for photo in (sharp, soft):
+        assert send(owner, {'key': display_key(photo), 'people_count': 1, 'people': face(None)}).status_code == 200
+    groups = owner.get(f"/api/albums/{album['id']}/recommendations").json()['groups']
+    assert len(groups) == 1 and {p['id'] for p in groups[0]['photos']} == {sharp['id'], soft['id']}
+    assert groups[0]['recommended_ids'] == [sharp['id']]  # sharper wins when nobody blinks
+    # Claude says the person in the sharp frame blinked: the other frame is recommended instead.
+    assert send(owner, {'key': display_key(sharp), 'people_count': 1, 'people': face(False)}).status_code == 200
+    assert send(owner, {'key': display_key(soft), 'people_count': 1, 'people': face(True)}).status_code == 200
+    assert owner.get(f"/api/photos/{sharp['id']}").json()['faces'][0]['eyes_open'] is False
+    groups = owner.get(f"/api/albums/{album['id']}/recommendations").json()['groups']
+    assert groups[0]['recommended_ids'] == [soft['id']]
+    assert '눈 감은 사람이 적음' in groups[0]['reasons'][soft['id']]
+
+
+def test_reanalysis_keeps_names_and_updates_eyes_open(lambda_mode):
+    owner, _, _, album, samples, _, _ = lambda_mode
+    photo = post_photo(owner, album, samples, 'landscape')
+    assert send(owner, {'key': display_key(photo), 'people_count': 1, 'people': face(True)}).status_code == 200
+    minji = owner.post(f"/api/photos/{photo['id']}/faces/0", json={'name': '민지'}).json()['faces'][0]['person_id']
+    assert send(owner, {'key': display_key(photo), 'people_count': 1, 'people': face(False)}).status_code == 200
+    saved = owner.get(f"/api/photos/{photo['id']}").json()['faces'][0]
+    assert saved['person_id'] == minji and saved['eyes_open'] is False
+
+
+def test_reanalyze_fills_missing_quality(lambda_mode):
+    owner, _, _, album, samples, factory, _ = lambda_mode
+    one = analyzed_photo(owner, album, samples, 'landscape')
+    two = analyzed_photo(owner, album, samples, 'group')
+    for photo in (one, two):  # photos uploaded before quality was computed at upload
+        set_photo(factory, photo['id'], quality={})
+    assert owner.post(f"/api/photos/{one['id']}/reanalyze").status_code == 200
+    assert owner.get(f"/api/photos/{one['id']}").json()['quality']['perceptual_hash']
+    assert owner.post(f"/api/albums/{album['id']}/reanalyze", json={'photo_ids': [two['id']]}).status_code == 200
+    assert owner.get(f"/api/photos/{two['id']}").json()['quality']['perceptual_hash']
+
+
+def test_backfill_script_counts_asks_and_fills(lambda_mode, monkeypatch, capsys):
+    owner, _, _, album, samples, factory, _ = lambda_mode
+    photo = post_photo(owner, album, samples, 'landscape')
+    set_photo(factory, photo['id'], quality={})
+    path = Path(__file__).resolve().parents[2] / 'scripts' / 'backfill_quality.py'
+    spec = importlib.util.spec_from_file_location('backfill_quality', path)
+    script = importlib.util.module_from_spec(spec); spec.loader.exec_module(script)
+    monkeypatch.setattr(script, 'SessionLocal', factory)
+    monkeypatch.setattr('builtins.input', lambda _prompt: 'n')
+    assert script.main(['--album', album['id']]) == 0
+    assert '총 1장' in capsys.readouterr().out and not owner.get(f"/api/photos/{photo['id']}").json()['quality']
+    monkeypatch.setattr('builtins.input', lambda _prompt: 'y')
+    assert script.main(['--album', album['id']]) == 0
+    assert owner.get(f"/api/photos/{photo['id']}").json()['quality']['perceptual_hash']
+    assert script.main(['--album', 'missing-album']) == 1
+
+
+def test_handler_asks_for_eyes_open_and_passes_it_on(monkeypatch):
+    handler = load_handler(monkeypatch)
+    calls = []
+
+    def fake_urlopen(request, timeout):
+        body = json.loads(request.data)
+        calls.append((request.full_url, body))
+        if request.full_url == handler.CLAUDE_URL:
+            text = json.dumps({'scene': '카페', 'tags': [], 'people_count': 2, 'people': [
+                {'box': [.1, .1, .2, .3], 'description': '왼쪽', 'eyes_open': False},
+                {'box': [.5, .1, .2, .3], 'description': '오른쪽', 'eyes_open': None}]})
+            return FakeResponse(json.dumps({'content': [{'type': 'text', 'text': text}]}).encode())
+        return FakeResponse(b'{"status": "completed"}')
+
+    monkeypatch.setattr(handler.urllib.request, 'urlopen', fake_urlopen)
+    handler.lambda_handler(event('moacut/albums/a1/photos/p1/display.jpg'), None)
+    person = calls[0][1]['output_config']['format']['schema']['properties']['people']['items']
+    assert 'eyes_open' in person['required']
+    assert person['properties']['eyes_open'] == {'anyOf': [{'type': 'boolean'}, {'type': 'null'}]}
+    posted = calls[-1][1]['people']
+    assert [p['eyes_open'] for p in posted] == [False, None]

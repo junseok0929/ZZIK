@@ -127,6 +127,8 @@ img { max-width: 100%; }
 .library-heading h2>span { font-size: 12px; font-weight: 400; color: #8998b2; letter-spacing: 0; }
 .library-tools { display: flex; align-items: center; gap: 2px; }
 .library-tools .compact-analysis { display: none; }
+.library-tools .select-all { margin-right: 6px; }
+.library-tools .select-all.active { color: var(--accent); border-color: currentColor; }
 .filters { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 14px; }
 .filter-pills { display: flex; align-items: center; gap: 5px; min-width: 0; }
 .filter-pills>button { font-size: 12px; padding: 8px 19px; background: #f1f4f9; border-radius: 20px; color: #607392; white-space: nowrap; line-height: 1.5; }

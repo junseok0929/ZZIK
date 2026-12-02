@@ -251,3 +251,73 @@ def test_reanalyze_drops_face_link_when_face_is_gone(lambda_mode):
     assert owner.post(f'{url}/reanalyze').status_code == 200
     assert send(owner, {'key': display_key(photo), 'scene': '바다', 'people_count': 0, 'people': []}).status_code == 200
     assert owner.get(url).json()['people'] == []
+
+
+# --- On-server face matching (OpenCV vectors are faked here; test_faces.py runs the real models) ---
+
+def unit(*pairs):
+    vector = [0.0] * 128
+    for index, value in pairs:
+        vector[index] = value
+    norm = sum(x * x for x in vector) ** .5
+    return [x / norm for x in vector]
+
+
+MINJI = unit((0, 1))
+MINJI_AGAIN = unit((0, 1), (1, .3))      # cos 0.96 -> assigned automatically
+MAYBE_MINJI = unit((0, .35), (2, .94))   # cos 0.35 -> only suggested
+STRANGER = unit((3, 1))
+
+
+@pytest.fixture
+def fake_vectors(monkeypatch):
+    queue = []
+    monkeypatch.setattr(main.face_ai, 'available', lambda: True)
+    monkeypatch.setattr(main.face_ai, 'embed_boxes', lambda data, boxes: queue.pop(0) if queue else [None] * len(boxes))
+    monkeypatch.setattr(main.face_ai, 'embed_largest', lambda data: None)
+    return queue
+
+
+def photo_with_faces(client, album, samples, kind, vectors, fake_vectors):
+    fake_vectors.append(vectors)
+    photo = post_photo(client, album, samples, kind)
+    people = FACES[:len(vectors)]
+    response = send(client, {'key': display_key(photo), 'scene': '바다', 'people_count': len(people), 'people': people})
+    assert response.status_code == 200, response.text
+    return f"/api/photos/{photo['id']}"
+
+
+def test_named_face_is_found_in_later_and_earlier_photos(lambda_mode, fake_vectors):
+    owner, _, _, album, samples, _, _ = lambda_mode
+    earlier = photo_with_faces(owner, album, samples, 'unknown', [MINJI_AGAIN], fake_vectors)
+    first = photo_with_faces(owner, album, samples, 'landscape', [MINJI, STRANGER], fake_vectors)
+    assert 'embedding' not in owner.get(first).json()['faces'][0]  # vectors never leave the server
+    labeled = owner.post(f'{first}/faces/0', json={'name': '민지'}).json()
+    minji = labeled['faces'][0]['person_id']
+    assert labeled['matched_photos'] == 1 and labeled['faces'][1]['person_id'] is None
+    # The photo uploaded before the name was given is filled in right away.
+    back = owner.get(earlier).json()
+    assert back['faces'][0]['person_id'] == minji and back['faces'][0]['source'] == 'auto'
+    assert back['unknown_faces'] == 0 and [p['id'] for p in back['people']] == [minji]
+    assert back['people'][0]['source'] == 'face_auto'
+    # A photo uploaded afterwards is named during analysis; a weak match is only suggested.
+    later = owner.get(photo_with_faces(owner, album, samples, 'group', [MINJI_AGAIN], fake_vectors)).json()
+    assert later['faces'][0]['person_id'] == minji and later['unknown_faces'] == 0
+    maybe = owner.get(photo_with_faces(owner, album, samples, 'a', [MAYBE_MINJI, STRANGER], fake_vectors)).json()
+    assert maybe['faces'][0]['person_id'] is None and maybe['faces'][0]['suggested_person_id'] == minji
+    assert maybe['unknown_faces'] == 2
+
+
+def test_wrong_auto_match_can_be_fixed_and_switch_off_deletes_vectors(lambda_mode, fake_vectors):
+    owner, member, _, album, samples, _, _ = lambda_mode
+    first = photo_with_faces(owner, album, samples, 'landscape', [MINJI], fake_vectors)
+    minji = owner.post(f'{first}/faces/0', json={'name': '민지'}).json()['faces'][0]['person_id']
+    second = photo_with_faces(owner, album, samples, 'group', [MINJI_AGAIN], fake_vectors)
+    assert owner.get(second).json()['faces'][0]['person_id'] == minji
+    fixed = owner.post(f'{second}/faces/0', json={'name': '지수'}).json()
+    assert fixed['faces'][0]['person_id'] != minji and [p['name'] for p in fixed['people']] == ['지수']
+    assert member.patch(f"/api/albums/{album['id']}", json={'face_matching': False}).status_code == 403
+    off = owner.patch(f"/api/albums/{album['id']}", json={'face_matching': False}).json()
+    assert off['face_matching'] is False and all(p['face_samples'] == 0 for p in off['people'])
+    third = owner.get(photo_with_faces(owner, album, samples, 'a', [MINJI_AGAIN], fake_vectors)).json()
+    assert third['faces'][0]['person_id'] is None and 'suggested_person_id' not in third['faces'][0]

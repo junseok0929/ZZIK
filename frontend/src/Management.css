@@ -57,3 +57,4 @@
 .analysis-failures small{font-size:11px;line-height:1.8;color:var(--muted);display:block;margin-top:4px}
 .analysis-failures svg{margin-top:2px}
 @media(max-width:700px){.settings-section form input,.settings-section form textarea,.settings-section form select,.management-confirm input{font-size:16px}.analysis-counts{gap:6px}.analysis-counts>div{padding:12px 4px}.analysis-counts strong{font-size:23px}.settings-help,.analysis-failures small{font-size:12px}.settings-intro strong{font-size:15px}}
+.settings-toggle {display: inline-flex; align-items: center; gap: 8px; font-weight: 600; cursor: pointer}

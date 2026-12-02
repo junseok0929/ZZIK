@@ -120,3 +120,11 @@ EC2를 중지했다가 켜면 공인 IP가 바뀐다. 그때는 `.env` 의 `ALLO
 - 도메인·HTTPS 가 없어 로그인 정보가 HTTP 로 오간다. 실습용으로만 쓰고 실제 비밀번호는 쓰지 않는다.
 - EC2 한 대라 단일 장애 지점이다. 이걸 없애는 것이 계획서의 확장 단계(ALB+ASG, RDS, SQS 등)다.
 - 실습 후: `docker compose exec -T db pg_dump -U moacut -d moacut -Fc > backup.dump` 로 백업하고, EC2 종료 → S3 객체·버킷 삭제 → Lambda 삭제 순서로 정리한다.
+
+## 얼굴 자동 인식 (서버 내 OpenCV)
+
+- Claude는 사람 위치와 옷차림 설명만 돌려준다. 같은 사람인지 비교하는 일은 EC2의 `api` 컨테이너가 OpenCV YuNet(얼굴 찾기, MIT)과 SFace(얼굴 특징값 128개, Apache-2.0)로 한다. AWS Rekognition은 쓰지 않는다.
+- 모델 두 개(약 39MB)는 백엔드 이미지를 빌드할 때 `infra/fetch_face_models.py`가 OpenCV Zoo에서 받고 SHA-256을 확인한다.
+- 멤버가 "이 사람은 누구예요?"에서 이름을 붙인 얼굴만 그 인물의 기준이 된다. 닮은 정도(코사인 유사도)가 `FACE_AUTO_MATCH`(기본 0.42) 이상이면 자동으로 이름을 붙이고, `FACE_SUGGEST_MATCH`(기본 0.30) 이상이면 "OO님일까요?"로 묻기만 한다.
+- 얼굴 특징값은 DB(`photos.faces`, `people.face_samples`)에만 있고 API 응답에는 나가지 않는다. 앨범 설정에서 "얼굴 자동 인식"을 끄면 모두 삭제된다.
+- 기능을 넣기 전에 분석된 사진은 "분석 다시하기"를 누르면 특징값이 생긴다.

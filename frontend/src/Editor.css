@@ -163,3 +163,8 @@
 .who-chips button:hover:not(:disabled) {border-color: var(--editor-accent, #2864ff)}
 .who-body form {display: flex; gap: 6px}.who-body form input {flex: 1; min-width: 0; font-size: 12px; padding: 6px 8px}
 .who-body .who-ignore {align-self: flex-start; display: inline-flex; align-items: center; gap: 4px; font-size: 11px!important; min-height: 0; padding: 0}
+.who-is-this>h3 {display: flex; align-items: center; gap: 5px}.who-card+h3 {margin-top: 14px}
+.who-guess {font-size: 14px; display: flex; align-items: baseline; gap: 6px}.who-guess small {font-size: 11px; font-weight: 400; color: var(--editor-muted)}
+.who-actions {display: flex; align-items: center; gap: 10px}
+.who-suggest {display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; border-radius: 8px; background: rgba(40, 100, 255, .1); font-size: 12px}
+.who-suggest span {display: inline-flex; align-items: center; gap: 6px; font-weight: 600}

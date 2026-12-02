@@ -1,6 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 from sqlalchemy import String, Text, DateTime, ForeignKey, UniqueConstraint, Integer, Float, Boolean, JSON, Index
+from sqlalchemy.sql.expression import true as sa_true
 from sqlalchemy.orm import Mapped, mapped_column
 from .db import Base
 
@@ -30,6 +31,8 @@ class Album(Base):
     timezone: Mapped[str] = mapped_column(String(80), default='Asia/Seoul')
     owner_id: Mapped[str] = mapped_column(ForeignKey('users.id'))
     invite_code: Mapped[str] = mapped_column(String(64), unique=True)
+    # On-server face matching (OpenCV). Turning it off deletes every stored face vector.
+    face_matching: Mapped[bool] = mapped_column(Boolean, default=True, server_default=sa_true())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 class AlbumMember(Base):
@@ -48,6 +51,8 @@ class Person(Base):
     proposed_user_id: Mapped[str | None] = mapped_column(ForeignKey('users.id', ondelete='SET NULL'), nullable=True)
     reference_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     reference_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Member-confirmed face vectors: [{'photo_id', 'face', 'emb'}]; photo_id None = reference photo.
+    face_samples: Mapped[list | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 class Photo(Base):

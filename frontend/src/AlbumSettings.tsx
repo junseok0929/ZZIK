@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Copy, Check, Globe2, LogOut, RefreshCw, Save, ShieldCheck, Trash2, UserMinus, Users } from 'lucide-react';
-import { copyText, patch, post, remove } from './api';
+import { Copy, Check, Globe2, LogOut, RefreshCw, Save, ScanFace, ShieldCheck, Trash2, UserMinus, Users } from 'lucide-react';
+import { copyText, isBrowserDemo, patch, post, remove } from './api';
 import { Avatar, ErrorBox, Modal } from './ui';
 import type { Album, List, User } from './types';
 import './Management.css';
@@ -67,6 +67,12 @@ export default function AlbumSettings({ album, user, focusExit = false, onClose,
           {owner ? <button className="button primary" type="submit" disabled={!changed || !name.trim() || action.isPending}><Save size={16}/>앨범 정보 저장</button> : <p className="settings-help"><ShieldCheck size={14}/>앨범 정보는 소유자가 수정할 수 있어요.</p>}
         </form>
       </section>
+      {!isBrowserDemo && <section className="settings-section">
+        <h3>얼굴 자동 인식</h3>
+        <p className="settings-help"><ScanFace size={14}/>한 번 이름을 붙인 얼굴을 앨범의 다른 사진에서 찾아 자동으로 이름을 붙여요. 얼굴 특징값은 이 서버에만 저장되고, 끄면 모두 삭제돼요.</p>
+        <label className="settings-toggle"><input type="checkbox" checked={album.face_matching !== false} disabled={!owner || action.isPending} onChange={event => { const on = event.target.checked; action.mutate({ run: async () => { const saved = await patch<Album>(`/albums/${album.id}`, { face_matching: on }); client.setQueryData(['album', album.id], saved); }, message: on ? '얼굴 자동 인식을 켰어요. 이제부터 분석되는 사진에 적용돼요.' : '얼굴 자동 인식을 끄고 저장된 얼굴 특징값을 지웠어요.' }); }}/>{album.face_matching !== false ? '켜짐' : '꺼짐'}</label>
+        {!owner && <p className="settings-help"><ShieldCheck size={14}/>앨범 소유자가 바꿀 수 있어요.</p>}
+      </section>}
       <section className="settings-section">
         <h3>초대코드</h3><p className="settings-help">코드를 받은 친구가 로그인 후 앨범에 참여할 수 있어요.</p>
         <div className="invite-code"><code>{album.invite_code}</code><button className="icon-button" aria-label="설정에서 초대코드 복사" onClick={async () => { try { await copyText(album.invite_code); setCopied(true); setCopyError(null); } catch { setCopyError(new Error('자동 복사를 사용할 수 없어요. 초대코드를 직접 선택해 복사해 주세요.')); } }}>{copied ? <Check size={18}/> : <Copy size={18}/>}</button></div>

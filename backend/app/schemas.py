@@ -26,6 +26,7 @@ class AlbumPatch(BaseModel):
     name: str | None = Field(default=None,min_length=1,max_length=120)
     description: str | None = Field(default=None,max_length=2000)
     timezone: str | None = None
+    face_matching: bool | None = None
 class Join(BaseModel):
     code: str = Field(min_length=4,max_length=100)
 class PersonPatch(BaseModel):

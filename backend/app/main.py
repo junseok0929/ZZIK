@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session as DBSession
 
 from .config import settings
 from .db import get_db
+from . import faces as face_ai
 from .image_service import ImageError, convert_upload, crop_face, inspect_image, prepare_image, render_cache_key, render_image, similar_groups, thumbnail_image
 from .models import *
 from .schemas import *
@@ -188,12 +189,22 @@ def album_patch(album_id:str,body:AlbumPatch,user=Depends(auth),db:DBSession=Dep
     for key,value in body.model_dump(exclude_unset=True).items():
         if value is None: continue
         if key=='timezone': value=timezone_name(value)
+        if key=='face_matching' and not value: clear_face_data(db,album_id)
         if key=='name':
             value=value.strip()
             if not value: fail(422,'INVALID_NAME','앨범 이름을 입력해 주세요.')
         setattr(a,key,value)
     db.commit()
     return album_dict(db,a)
+
+
+def clear_face_data(db,album_id):
+    """Turning face matching off deletes every stored face vector and pending suggestion."""
+    for person in db.scalars(select(Person).where(Person.album_id==album_id)).all():
+        person.face_samples=None
+    for photo in db.scalars(select(Photo).where(Photo.album_id==album_id)).all():
+        if any('embedding' in f or 'suggested_person_id' in f for f in photo.faces or []):
+            photo.faces=[{k:v for k,v in f.items() if k not in {'embedding','suggested_person_id','suggested_similarity'}} for f in photo.faces]
 
 
 @app.post('/api/albums/{album_id}/invite')
@@ -300,7 +311,14 @@ def add_person(album_id:str,name:str=Form(...,min_length=1,max_length=80),file:U
     except AnalysisError as exc: fail(422,exc.code,exc.message)
     person=Person(id=uid(),album_id=album_id,name=name.strip(),reference_hash=meta['sha256'],user_id=user.id if user_id==user.id else None,proposed_user_id=user_id if user_id!=user.id else None)
     if not person.name: fail(422,'INVALID_NAME','인물 이름을 입력해 주세요.')
+    album=db.get(Album,album_id)
+    vector=face_ai.embed_largest(data) if album and album.face_matching is not False else None
+    if vector: person.face_samples=[{'photo_id':None,'face':None,'emb':vector}]
     save_person(db,album_id,user,person,data,meta['mime'],user_id)
+    if vector:
+        lock_album(db,album_id)
+        rematch_album(db,album_id)
+        db.commit()
     return person_dict(person)
 
 
@@ -592,6 +610,15 @@ def receive_analysis_result(body:AnalysisResultIn,request:Request,db:DBSession=D
     match=DISPLAY_KEY.fullmatch(body.key)
     if not match: fail(422,'INVALID_KEY','사진 표시용 파일 경로가 아니에요.')
     album_id,photo_id=match.groups()
+    # Face vectors need the image and some CPU, so they are made before any lock is taken.
+    vectors=[None]*len(body.people)
+    album=db.get(Album,album_id)
+    if not body.error and body.people and album and album.face_matching is not False and face_ai.available():
+        display_key=db.scalar(select(Photo.display_key).where(Photo.id==photo_id,Photo.album_id==album_id))
+        try:
+            if display_key: vectors=face_ai.embed_boxes(get_storage().get(display_key),[f.box.model_dump() for f in body.people])
+        except Exception: log.exception('Face vectors skipped for %s',photo_id)
+    db.rollback()
     lock_album(db,album_id)
     photo=db.scalar(select(Photo).where(Photo.id==photo_id,Photo.album_id==album_id).with_for_update()
                     .execution_options(populate_existing=True))
@@ -611,18 +638,23 @@ def receive_analysis_result(body:AnalysisResultIn,request:Request,db:DBSession=D
         # On a re-analysis, answers already given carry over to the new box at the same spot.
         old=[f for f in photo.faces or [] if f.get('person_id') or f.get('ignored')]
         faces=[]
-        for face in body.people:
+        for face,vector in zip(body.people,vectors):
             box=face.box.model_dump()
             entry={'box':box,'person_id':None,'similarity':None,'source':'claude','description':face.description.strip()}
+            if vector: entry['embedding']=vector
             match=max(old,key=lambda f:box_overlap(f.get('box') or {},box),default=None)
             if match and box_overlap(match.get('box') or {},box)>=.4:
                 old.remove(match)
-                entry.update(person_id=match.get('person_id'),ignored=bool(match.get('ignored')))
+                entry.update(person_id=match.get('person_id'),ignored=bool(match.get('ignored')),
+                             source=match.get('source') or 'claude',similarity=match.get('similarity'))
             faces.append(entry)
         kept={f['person_id'] for f in faces if f['person_id']}
         for gone in {f.get('person_id') for f in old}-kept-{None}:
             row=db.get(PhotoPerson,(photo.id,gone))
-            if row and row.source=='face' and not row.excluded: db.delete(row)
+            if row and row.source in FACE_SOURCES and not row.excluded: db.delete(row)
+        # Faces already named elsewhere in the album are recognised on the server (OpenCV).
+        if album and album.face_matching is not False:
+            match_faces(db,photo,faces,album_face_samples(db,album_id))
         photo.faces=faces
         photo.face_count=max(body.people_count,len(faces))
         photo.unknown_faces=unknown_face_count(faces)
@@ -645,6 +677,78 @@ def unknown_face_count(faces):
     return sum(not f.get('person_id') and not f.get('ignored') for f in faces)
 
 
+FACE_SOURCES={'face','face_auto'}
+
+
+def album_face_samples(db,album_id):
+    """{person_id: [vector, ...]} for every album person that has member-confirmed faces."""
+    people=db.scalars(select(Person).where(Person.album_id==album_id)).all()
+    return {p.id:[s['emb'] for s in p.face_samples or [] if s.get('emb')] for p in people if p.face_samples}
+
+
+def match_faces(db,photo,faces,samples):
+    """Name unnamed faces from people members already named: a confident match is assigned,
+    a likely one is only suggested. Returns the person ids newly assigned to this photo."""
+    # A person a member removed from this photo on purpose is never put back automatically.
+    excluded=set(db.scalars(select(PhotoPerson.person_id).where(PhotoPerson.photo_id==photo.id,PhotoPerson.excluded==True)))
+    taken={f.get('person_id') for f in faces if f.get('person_id')}|excluded
+    candidates=[]
+    for index,face in enumerate(faces):
+        if face.get('person_id') or face.get('ignored'): continue
+        face.pop('suggested_person_id',None); face.pop('suggested_similarity',None)
+        if not face.get('embedding'): continue
+        for person_id,vectors in samples.items():
+            score=max((face_ai.similarity(face['embedding'],v) for v in vectors),default=0)
+            if score>=face_ai.SUGGEST_MATCH: candidates.append((score,index,person_id))
+    added,done=set(),set()
+    for score,index,person_id in sorted(candidates,reverse=True):
+        if index in done or person_id in taken: continue
+        done.add(index)
+        if score>=face_ai.AUTO_MATCH:
+            faces[index]=dict(faces[index],person_id=person_id,source='auto',similarity=round(score,3))
+            taken.add(person_id); added.add(person_id)
+        else:
+            faces[index]=dict(faces[index],suggested_person_id=person_id,suggested_similarity=round(score,3))
+    for person_id in added:
+        if not db.get(PhotoPerson,(photo.id,person_id)):
+            db.add(PhotoPerson(photo_id=photo.id,person_id=person_id,source='face_auto',excluded=False))
+    return added
+
+
+def rematch_album(db,album_id,skip_photo_id=None):
+    """After a face is named, look for the same person in the album's other unnamed faces."""
+    album=db.get(Album,album_id)
+    if not album or album.face_matching is False: return 0
+    samples=album_face_samples(db,album_id)
+    if not samples: return 0
+    found=0
+    for photo in db.scalars(select(Photo).where(Photo.album_id==album_id,Photo.unknown_faces>0,Photo.id!=(skip_photo_id or ''))
+                            .with_for_update().execution_options(populate_existing=True)).all():
+        faces=[dict(f) for f in photo.faces or []]
+        before=[(f.get('person_id'),f.get('suggested_person_id')) for f in faces]
+        added=match_faces(db,photo,faces,samples)
+        if [(f.get('person_id'),f.get('suggested_person_id')) for f in faces]!=before:
+            photo.faces=faces
+            photo.unknown_faces=unknown_face_count(faces)
+            if added:
+                found+=1
+                invalidate_photo_reviews(db,photo,'등장 인물이 변경되었어요. 새 보정본에서 승인 대상을 다시 확인해 주세요.')
+    return found
+
+
+def remember_face(person,photo_id,index,vector):
+    """Keep a member-confirmed face as a sample for this person (newest first, bounded)."""
+    samples=[s for s in person.face_samples or [] if not (s.get('photo_id')==photo_id and s.get('face')==index)]
+    if vector: samples.insert(0,{'photo_id':photo_id,'face':index,'emb':vector})
+    person.face_samples=samples[:face_ai.MAX_SAMPLES] or None
+
+
+def forget_face(db,album_id,photo_id,index):
+    for person in db.scalars(select(Person).where(Person.album_id==album_id)).all():
+        if any(s.get('photo_id')==photo_id and s.get('face')==index for s in person.face_samples or []):
+            remember_face(person,photo_id,index,None)
+
+
 @app.post('/api/photos/{photo_id}/faces/{index}')
 def label_face(photo_id:str,index:int,body:FaceLabel,user=Depends(auth),db:DBSession=Depends(get_db)):
     """Answer "who is this?" for one detected face: an existing person, a new name, or not a person."""
@@ -653,14 +757,23 @@ def label_face(photo_id:str,index:int,body:FaceLabel,user=Depends(auth),db:DBSes
     p=get_photo(db,photo_id,user)
     if not 0<=index<len(p.faces or []): fail(404,'FACE_NOT_FOUND','얼굴 정보를 찾을 수 없어요.')
     box=dict(p.faces[index]['box'])
+    album_id=p.album_id
+    matching=db.scalar(select(Album.face_matching).where(Album.id==album_id)) is not False
+    vector=p.faces[index].get('embedding')
     person_id=body.person_id
+    display=None
+    if body.name and body.name.strip() or (matching and not vector and not body.ignore):
+        display=get_storage().get(p.display_key)
+    if matching and not vector and display and not body.ignore:
+        vector=face_ai.embed_boxes(display,[box])[0]  # photos analysed before face matching existed
     if body.name and body.name.strip():
-        try: data=crop_face(get_storage().get(p.display_key),box)
+        try: data=crop_face(display,box)
         except ImageError as exc: fail(422,exc.code,exc.message)
         meta=inspect_image(data,'image/jpeg')
-        person=Person(id=uid(),album_id=p.album_id,name=body.name.strip(),reference_hash=meta['sha256'])
-        save_person(db,p.album_id,user,person,data,meta['mime'])
+        person=Person(id=uid(),album_id=album_id,name=body.name.strip(),reference_hash=meta['sha256'])
+        save_person(db,album_id,user,person,data,meta['mime'])
         person_id=person.id
+    lock_album(db,album_id)
     p=get_photo(db,photo_id,user,lock=True)
     faces=[dict(face) for face in p.faces or []]
     # The photo may have been re-analyzed meanwhile; only label the face we cropped.
@@ -668,21 +781,34 @@ def label_face(photo_id:str,index:int,body:FaceLabel,user=Depends(auth),db:DBSes
     if person_id and not db.scalar(select(Person.id).where(Person.id==person_id,Person.album_id==p.album_id)):
         fail(422,'INVALID_PERSON','이 앨범의 인물만 고를 수 있어요.')
     previous=faces[index].get('person_id')
-    faces[index]=dict(faces[index],person_id=person_id,ignored=bool(body.ignore),source='claude',similarity=None)
-    p.faces=faces
-    p.unknown_faces=unknown_face_count(faces)
+    faces[index]={k:v for k,v in faces[index].items() if k not in {'suggested_person_id','suggested_similarity'}}
+    faces[index].update(person_id=person_id,ignored=bool(body.ignore),source='claude',similarity=None)
+    if matching and vector: faces[index]['embedding']=vector
     still={f.get('person_id') for f in faces}
     changed=False
     if previous and previous not in still:
         row=db.get(PhotoPerson,(p.id,previous))
-        if row and row.source=='face' and not row.excluded: db.delete(row); changed=True
+        if row and row.source in FACE_SOURCES and not row.excluded: db.delete(row); changed=True
     if person_id:
         row=db.get(PhotoPerson,(p.id,person_id))
         if not row: db.add(PhotoPerson(photo_id=p.id,person_id=person_id,source='face',excluded=False)); changed=True
         elif row.excluded: row.excluded=False; row.source='face'; changed=True
+        elif row.source!='face': row.source='face'
+    # The confirmed face teaches the server what this person looks like; a corrected one is unlearned.
+    forget_face(db,album_id,p.id,index)
+    found=0
+    if matching and person_id and vector:
+        remember_face(db.get(Person,person_id),p.id,index,vector)
+        db.flush()
+        match_faces(db,p,faces,album_face_samples(db,album_id))
+    p.faces=faces
+    p.unknown_faces=unknown_face_count(faces)
     if changed: invalidate_photo_reviews(db,p,'등장 인물이 변경되었어요. 새 보정본에서 승인 대상을 다시 확인해 주세요.')
+    if matching and person_id and vector:
+        db.flush()
+        found=rematch_album(db,album_id,skip_photo_id=p.id)
     db.commit()
-    return photo_dict(db,p,detail=True)
+    return dict(photo_dict(db,p,detail=True),matched_photos=found)
 
 
 @app.post('/api/photos/{photo_id}/reanalyze')

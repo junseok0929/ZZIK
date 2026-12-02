@@ -134,6 +134,7 @@ def inspect_image(data: bytes, content_type: str | None = None) -> dict:
     image = _open(data)
     mime = "image/jpeg" if image.format == "JPEG" else "image/png"
     declared = (content_type or "").partition(";")[0].lower().strip()
+    declared = {"image/jpg": "image/jpeg", "image/pjpeg": "image/jpeg", "image/x-png": "image/png"}.get(declared, declared)
     if declared and declared not in {mime, "application/octet-stream"}:
         raise ImageError("IMAGE_MIME_MISMATCH", "파일 형식과 실제 사진 형식이 달라요.")
     oriented = ImageOps.exif_transpose(image)

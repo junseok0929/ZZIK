@@ -852,6 +852,18 @@ def reanalyze_album_failures(album_id:str,user=Depends(auth),db:DBSession=Depend
     return {'queued':len(queued)}
 
 
+@app.post('/api/albums/{album_id}/reanalyze')
+def reanalyze_selected(album_id:str,body:PhotoIds,user=Depends(auth),db:DBSession=Depends(get_db)):
+    """Re-run analysis for the photos picked in the library; ones still being analysed are skipped."""
+    membership(db,album_id,user)
+    photos=db.scalars(select(Photo).where(Photo.album_id==album_id,Photo.id.in_(set(body.photo_ids)))
+                      .order_by(Photo.id).with_for_update().execution_options(populate_existing=True)).all()
+    queued=[photo for photo in photos if queue_failed_analysis(db,photo,('failed','completed'))]
+    db.commit()
+    trigger_lambda_analysis(queued)
+    return {'queued':len(queued),'skipped':len(body.photo_ids)-len(queued)}
+
+
 @app.get('/api/photos/{photo_id}/file')
 def photo_file(photo_id:str,kind:Literal['original','thumbnail','display']='display',download:bool=False,user=Depends(auth),db:DBSession=Depends(get_db)):
     p=get_photo(db,photo_id,user)

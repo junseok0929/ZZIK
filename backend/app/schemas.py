@@ -60,3 +60,6 @@ class GroupMerge(BaseModel):
     group_ids: list[str] = Field(min_length=2,max_length=100)
 class GroupSplit(BaseModel):
     face_ids: list[str] = Field(min_length=1,max_length=10000)
+
+class PhotoIds(BaseModel):
+    photo_ids: list[str] = Field(min_length=1, max_length=500)

@@ -8,9 +8,11 @@ type Entry = { id: string; file: File; url?: string; state: 'waiting' | 'uploadi
 const MAX_FILE_SIZE = 25 * 1024 * 1024;
 // Windows Chrome often reports HEIC with an empty type, so the extension counts too.
 const isHeic = (file: File) => /^image\/hei[cf]/i.test(file.type) || /\.hei[cf]$/i.test(file.name);
-const ACCEPT = isBrowserDemo ? 'image/jpeg,image/png' : 'image/jpeg,image/png,image/heic,image/heif,.heic,.heif';
+const ACCEPT = isBrowserDemo ? 'image/jpeg,image/png,.jpg,.jpeg,.png' : 'image/jpeg,image/png,.jpg,.jpeg,.png,image/heic,image/heif,.heic,.heif';
 function typeError(file: File) {
-  if (['image/jpeg', 'image/png'].includes(file.type)) return undefined;
+  // Some systems report JPG as image/jpg or leave the type empty; the server checks the real format.
+  if (['image/jpeg', 'image/jpg', 'image/pjpeg', 'image/png'].includes(file.type)) return undefined;
+  if (!file.type && /\.(jpe?g|png)$/i.test(file.name)) return undefined;
   if (isHeic(file)) return isBrowserDemo ? '체험 모드에서는 HEIC를 열 수 없어요. 서버 앨범에서는 바로 올릴 수 있어요.' : undefined;
   return isBrowserDemo ? 'JPEG 또는 PNG만 지원해요.' : 'JPEG, PNG, HEIC만 지원해요.';
 }

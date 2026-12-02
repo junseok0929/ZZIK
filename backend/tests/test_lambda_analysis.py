@@ -321,3 +321,22 @@ def test_wrong_auto_match_can_be_fixed_and_switch_off_deletes_vectors(lambda_mod
     assert off['face_matching'] is False and all(p['face_samples'] == 0 for p in off['people'])
     third = owner.get(photo_with_faces(owner, album, samples, 'a', [MINJI_AGAIN], fake_vectors)).json()
     assert third['faces'][0]['person_id'] is None and 'suggested_person_id' not in third['faces'][0]
+
+
+def test_reanalyze_selected_photos_skips_ones_in_progress(lambda_mode, monkeypatch):
+    owner, _, outsider, album, samples, _, storage = lambda_mode
+    done = analyzed_photo(owner, album, samples)
+    failed = post_photo(owner, album, samples, 'group')
+    assert send(owner, {'key': display_key(failed), 'error': 'CLAUDE_ANALYSIS_FAILED: HTTP 400'}).status_code == 200
+    waiting = post_photo(owner, album, samples, 'a')
+    touched = []
+    monkeypatch.setattr(storage, 'retrigger', touched.append, raising=False)
+    url = f"/api/albums/{album['id']}/reanalyze"
+    ids = [done['id'], failed['id'], waiting['id'], 'not-in-this-album']
+    assert outsider.post(url, json={'photo_ids': ids}).status_code in {403, 404}
+    response = owner.post(url, json={'photo_ids': ids})
+    assert response.status_code == 200, response.text
+    assert response.json() == {'queued': 2, 'skipped': 2}
+    assert sorted(touched) == sorted([display_key(done).removeprefix('moacut/'), display_key(failed).removeprefix('moacut/')])
+    assert {owner.get(f"/api/photos/{p['id']}").json()['analysis_status'] for p in (done, failed)} == {'pending'}
+    assert owner.post(url, json={'photo_ids': []}).status_code == 422

@@ -48,3 +48,8 @@ def test_broken_heic_is_a_clear_error():
 
 
 assert pillow_heif
+
+
+def test_nonstandard_jpg_type_is_accepted():
+    out = io.BytesIO(); Image.new('RGB', (10, 10)).save(out, format='JPEG')
+    assert inspect_image(out.getvalue(), 'image/jpg')['mime'] == 'image/jpeg'

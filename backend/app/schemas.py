@@ -31,6 +31,10 @@ class Join(BaseModel):
 class PersonPatch(BaseModel):
     name: str | None = Field(default=None,min_length=1,max_length=80)
     user_id: str | None = None
+class FaceLabel(BaseModel):
+    person_id: str | None = Field(default=None, max_length=36)
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    ignore: bool = False
 class PeopleSet(BaseModel):
     person_ids: list[str] = Field(max_length=100)
 class PhotoPatch(BaseModel):

@@ -151,3 +151,15 @@
   .photo-editor.is-expanded .editor-canvas {padding-inline: 13px}.photo-editor.is-expanded .editor-photo-stage {height: calc(100dvh - 245px); max-height: none}.photo-editor.is-expanded .editor-body {display: flex}.photo-editor.is-expanded .editor-mobile-review {display: none}
 }
 @media(prefers-reduced-motion:reduce) {.photo-editor * {transition: none!important; animation: none!important}}
+.who-is-this {margin: 0 0 18px; padding: 12px; border: 1px solid var(--editor-accent, #2864ff); border-radius: 9px; background: rgba(40, 100, 255, .06)}
+.who-is-this>h3 {font-size: 13px; margin: 0 0 4px}.who-is-this>h3 span {color: var(--editor-accent, #2864ff); margin-left: 4px}
+.who-card {display: flex; gap: 11px; padding: 10px 0; border-top: 1px solid var(--editor-border)}
+.who-card:first-of-type {border-top: 0}
+.who-face {width: 64px; height: 64px; flex-shrink: 0; border-radius: 50%; background-color: #ddd; background-repeat: no-repeat}
+.who-body {flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 7px}
+.who-body>small {font-size: 11px; color: var(--editor-muted)}
+.who-chips {display: flex; flex-wrap: wrap; gap: 5px}
+.who-chips button {display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px 3px 3px; border: 1px solid var(--editor-border); border-radius: 99px; background: transparent; color: inherit; font-size: 12px; cursor: pointer}
+.who-chips button:hover:not(:disabled) {border-color: var(--editor-accent, #2864ff)}
+.who-body form {display: flex; gap: 6px}.who-body form input {flex: 1; min-width: 0; font-size: 12px; padding: 6px 8px}
+.who-body .who-ignore {align-self: flex-start; display: inline-flex; align-items: center; gap: 4px; font-size: 11px!important; min-height: 0; padding: 0}

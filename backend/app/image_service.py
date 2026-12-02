@@ -160,6 +160,25 @@ def prepare_image(data: bytes, max_size: int = 1600) -> bytes:
     return result
 
 
+def crop_face(data: bytes, box: dict, padding: float = 0.35, min_side: int = 160) -> bytes:
+    """Square-ish JPEG around a 0-1 face box, padded and upscaled so it works as a reference photo."""
+    image = normalized_image(data)
+    w, h = image.size
+    left, top = box['left'] * w, box['top'] * h
+    bw, bh = box['width'] * w, box['height'] * h
+    side = max(bw, bh) * (1 + 2 * padding)
+    cx, cy = left + bw / 2, top + bh / 2
+    x0, y0 = max(0, round(cx - side / 2)), max(0, round(cy - side / 2))
+    x1, y1 = min(w, round(cx + side / 2)), min(h, round(cy + side / 2))
+    if x1 - x0 < 2 or y1 - y0 < 2:
+        raise ImageError("FACE_BOX_INVALID", "얼굴 위치가 올바르지 않아요.")
+    face = image.crop((x0, y0, x1, y1))
+    if min(face.size) < min_side:
+        scale = min_side / min(face.size)
+        face = face.resize((round(face.width * scale), round(face.height * scale)), Image.Resampling.LANCZOS)
+    return _jpeg(face)
+
+
 def thumbnail_image(data: bytes) -> bytes:
     return render_image(data, max_size=480)
 

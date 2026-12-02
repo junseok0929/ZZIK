@@ -462,3 +462,4 @@ img { max-width: 100%; }
   .login-form input { font-size: 16px; }
 }
 @media(prefers-reduced-motion:reduce) { *, *::before, *::after { scroll-behavior: auto!important; animation: none!important; transition: none!important; } }
+.who-prompt { display: flex; align-items: center; gap: 6px; width: 100%; margin: 0 0 10px; padding: 9px 11px; border: 1px solid var(--accent); border-radius: 9px; background: var(--accent-light); color: var(--accent); font-size: 12px; font-weight: 600; cursor: pointer; }

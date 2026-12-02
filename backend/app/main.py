@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session as DBSession
 
 from .config import settings
 from .db import get_db
-from .image_service import ImageError, inspect_image, prepare_image, render_cache_key, render_image, similar_groups, thumbnail_image
+from .image_service import ImageError, crop_face, inspect_image, prepare_image, render_cache_key, render_image, similar_groups, thumbnail_image
 from .models import *
 from .schemas import *
 from .services import *
@@ -264,6 +264,29 @@ def list_people(album_id:str,user=Depends(auth),db:DBSession=Depends(get_db)):
     return {'items':[person_dict(p) for p in rows],'total':len(rows)}
 
 
+def save_person(db,album_id,user,person,data,mime,target_user_id=None):
+    """Store the reference photo first, then the row; a cleanup intent covers a crash in between."""
+    person.reference_key=f'albums/{album_id}/people/{person.id}.jpg'
+    storage=get_storage()
+    intent=FileCleanup(id=uid(),key=person.reference_key,not_before=now()+timedelta(hours=1))
+    db.add(intent)
+    db.commit()
+    try:
+        storage.put(person.reference_key,data,mime)
+        membership(db,album_id,user)
+        ensure_target_member(db,album_id,target_user_id)
+        db.delete(intent)
+        db.add(person)
+        db.commit()
+    except Exception:
+        db.rollback()
+        pending=db.get(FileCleanup,intent.id)
+        if pending: pending.not_before=now()
+        db.commit()
+        drain_cleanup()
+        raise
+
+
 @app.post('/api/albums/{album_id}/people',status_code=201)
 def add_person(album_id:str,name:str=Form(...,min_length=1,max_length=80),file:UploadFile=File(...),user_id:str|None=Form(None),user=Depends(auth),db:DBSession=Depends(get_db)):
     membership(db,album_id,user)
@@ -277,25 +300,7 @@ def add_person(album_id:str,name:str=Form(...,min_length=1,max_length=80),file:U
     except AnalysisError as exc: fail(422,exc.code,exc.message)
     person=Person(id=uid(),album_id=album_id,name=name.strip(),reference_hash=meta['sha256'],user_id=user.id if user_id==user.id else None,proposed_user_id=user_id if user_id!=user.id else None)
     if not person.name: fail(422,'INVALID_NAME','인물 이름을 입력해 주세요.')
-    person.reference_key=f'albums/{album_id}/people/{person.id}.jpg'
-    storage=get_storage()
-    intent=FileCleanup(id=uid(),key=person.reference_key,not_before=now()+timedelta(hours=1))
-    db.add(intent)
-    db.commit()
-    try:
-        storage.put(person.reference_key,data,meta['mime'])
-        membership(db,album_id,user)
-        ensure_target_member(db,album_id,user_id)
-        db.delete(intent)
-        db.add(person)
-        db.commit()
-    except Exception:
-        db.rollback()
-        pending=db.get(FileCleanup,intent.id)
-        if pending: pending.not_before=now()
-        db.commit()
-        drain_cleanup()
-        raise
+    save_person(db,album_id,user,person,data,meta['mime'],user_id)
     return person_dict(person)
 
 
@@ -347,7 +352,7 @@ def delete_person(person_id:str,user=Depends(auth),db:DBSession=Depends(get_db))
         faces=[dict(face,person_id=None,similarity=None) if face.get('person_id')==person.id else face for face in p.faces]
         if faces!=p.faces:
             p.faces=faces
-            p.unknown_faces=sum(not f.get('person_id') for f in faces)
+            p.unknown_faces=unknown_face_count(faces)
     db.delete(person)
     db.commit()
     drain_cleanup()
@@ -541,11 +546,24 @@ def trigger_lambda_analysis(photos):
         except Exception: log.exception('Lambda re-trigger failed for photo %s',photo.id)
 
 
+class FaceBoxIn(BaseModel):
+    left: float = Field(ge=0, le=1)
+    top: float = Field(ge=0, le=1)
+    width: float = Field(gt=0, le=1)
+    height: float = Field(gt=0, le=1)
+
+
+class FaceIn(BaseModel):
+    box: FaceBoxIn
+    description: str = Field(default='', max_length=80)
+
+
 class AnalysisResultIn(BaseModel):
     key: str = Field(min_length=1, max_length=1024)
     scene: str | None = Field(default=None, max_length=40)
     tags: list[str] = Field(default_factory=list, max_length=20)
     people_count: int = Field(default=0, ge=0, le=500)
+    people: list[FaceIn] = Field(default_factory=list, max_length=50)
     model: str | None = Field(default=None, max_length=100)
     elapsed_ms: int = Field(default=0, ge=0)
     error: str | None = Field(default=None, max_length=500)
@@ -578,13 +596,14 @@ def receive_analysis_result(body:AnalysisResultIn,request:Request,db:DBSession=D
             tag=tag.strip()[:30]
             if tag and tag not in tags: tags.append(tag)
         photo.tags=tags[:10]
-        # Claude counts people but never identifies them; links stay manual.
-        photo.faces=[]
-        photo.face_count=body.people_count
-        photo.unknown_faces=0
+        # Claude locates people but never identifies them; members answer "who is this?".
+        photo.faces=[{'box':face.box.model_dump(),'person_id':None,'similarity':None,'source':'claude',
+                      'description':face.description.strip()} for face in body.people]
+        photo.face_count=max(body.people_count,len(photo.faces))
+        photo.unknown_faces=len(photo.faces)
         metadata=dict(photo.analysis_metadata or {})
         metadata.update(model=body.model,calls=1,elapsed_ms=body.elapsed_ms,analyzed_at=now().isoformat(),
-                        notice='Claude가 장면·태그·인원 수를 분류했어요. 등장 인물은 직접 지정해 주세요.')
+                        notice='Claude가 장면·태그와 사람 위치를 찾았어요. 누구인지는 직접 알려 주세요.')
         photo.analysis_metadata=metadata
     photo.analysis_status,photo.analysis_error=status,error
     photo.analysis_provider,photo.analysis_mode='claude','live'
@@ -595,6 +614,50 @@ def receive_analysis_result(body:AnalysisResultIn,request:Request,db:DBSession=D
                        calls=1,elapsed_ms=body.elapsed_ms,error=error))
     db.commit()
     return {'photo_id':photo.id,'status':status}
+
+
+def unknown_face_count(faces):
+    return sum(not f.get('person_id') and not f.get('ignored') for f in faces)
+
+
+@app.post('/api/photos/{photo_id}/faces/{index}')
+def label_face(photo_id:str,index:int,body:FaceLabel,user=Depends(auth),db:DBSession=Depends(get_db)):
+    """Answer "who is this?" for one detected face: an existing person, a new name, or not a person."""
+    if sum([bool(body.person_id),bool(body.name and body.name.strip()),body.ignore])!=1:
+        fail(422,'INVALID_LABEL','기존 인물, 새 이름, 사람 아님 중 하나만 골라 주세요.')
+    p=get_photo(db,photo_id,user)
+    if not 0<=index<len(p.faces or []): fail(404,'FACE_NOT_FOUND','얼굴 정보를 찾을 수 없어요.')
+    box=dict(p.faces[index]['box'])
+    person_id=body.person_id
+    if body.name and body.name.strip():
+        try: data=crop_face(get_storage().get(p.display_key),box)
+        except ImageError as exc: fail(422,exc.code,exc.message)
+        meta=inspect_image(data,'image/jpeg')
+        person=Person(id=uid(),album_id=p.album_id,name=body.name.strip(),reference_hash=meta['sha256'])
+        save_person(db,p.album_id,user,person,data,meta['mime'])
+        person_id=person.id
+    p=get_photo(db,photo_id,user,lock=True)
+    faces=[dict(face) for face in p.faces or []]
+    # The photo may have been re-analyzed meanwhile; only label the face we cropped.
+    if not 0<=index<len(faces) or faces[index].get('box')!=box: fail(409,'FACE_CHANGED','사진 분석이 바뀌었어요. 다시 확인해 주세요.')
+    if person_id and not db.scalar(select(Person.id).where(Person.id==person_id,Person.album_id==p.album_id)):
+        fail(422,'INVALID_PERSON','이 앨범의 인물만 고를 수 있어요.')
+    previous=faces[index].get('person_id')
+    faces[index]=dict(faces[index],person_id=person_id,ignored=bool(body.ignore),source='claude',similarity=None)
+    p.faces=faces
+    p.unknown_faces=unknown_face_count(faces)
+    still={f.get('person_id') for f in faces}
+    changed=False
+    if previous and previous not in still:
+        row=db.get(PhotoPerson,(p.id,previous))
+        if row and row.source=='face' and not row.excluded: db.delete(row); changed=True
+    if person_id:
+        row=db.get(PhotoPerson,(p.id,person_id))
+        if not row: db.add(PhotoPerson(photo_id=p.id,person_id=person_id,source='face',excluded=False)); changed=True
+        elif row.excluded: row.excluded=False; row.source='face'; changed=True
+    if changed: invalidate_photo_reviews(db,p,'등장 인물이 변경되었어요. 새 보정본에서 승인 대상을 다시 확인해 주세요.')
+    db.commit()
+    return photo_dict(db,p,detail=True)
 
 
 @app.post('/api/photos/{photo_id}/reanalyze')

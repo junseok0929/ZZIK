@@ -82,6 +82,74 @@ def test_person_reference_does_not_need_face_detection(lambda_mode):
     assert response.status_code == 201, response.text
 
 
+FACES = [{'box': {'left': 0.1, 'top': 0.2, 'width': 0.2, 'height': 0.3}, 'description': '왼쪽, 빨간 모자'},
+         {'box': {'left': 0.6, 'top': 0.25, 'width': 0.15, 'height': 0.2}, 'description': '오른쪽'}]
+
+
+def analyzed_photo(client, album, samples, kind='landscape'):
+    photo = post_photo(client, album, samples, kind)
+    response = send(client, {'key': display_key(photo), 'scene': '바다', 'people_count': 1, 'people': FACES})
+    assert response.status_code == 200, response.text
+    return photo
+
+
+def test_claude_faces_are_saved_as_unknown(lambda_mode):
+    owner, _, _, album, samples, _, _ = lambda_mode
+    photo = analyzed_photo(owner, album, samples)
+    detail = owner.get(f"/api/photos/{photo['id']}").json()
+    assert detail['face_count'] == 2 and detail['unknown_faces'] == 2
+    assert [f['description'] for f in detail['faces']] == ['왼쪽, 빨간 모자', '오른쪽']
+    assert all(f['person_id'] is None for f in detail['faces'])
+    assert owner.get(f"/api/albums/{album['id']}/photos?filter=review").json()['total'] == 1
+
+
+def test_who_is_this_new_name_existing_person_and_not_a_person(lambda_mode):
+    owner, member, outsider, album, samples, _, _ = lambda_mode
+    photo = analyzed_photo(owner, album, samples)
+    url = f"/api/photos/{photo['id']}/faces"
+    created = member.post(f'{url}/0', json={'name': ' 민지 '})
+    assert created.status_code == 200, created.text
+    body = created.json()
+    minji = next(p for p in body['people'] if p['name'] == '민지')
+    assert body['faces'][0]['person_id'] == minji['id'] and body['unknown_faces'] == 1
+    assert member.get(minji['reference_url']).status_code in (200, 307)
+    people = owner.get(f"/api/albums/{album['id']}/people").json()['items']
+    assert [p['name'] for p in people] == ['민지']
+    # second face: not a person -> nothing left to confirm
+    ignored = owner.post(f'{url}/1', json={'ignore': True}).json()
+    assert ignored['unknown_faces'] == 0 and ignored['faces'][1]['ignored'] is True
+    assert owner.get(f"/api/albums/{album['id']}/photos?filter=review").json()['total'] == 0
+    # same person in another photo, picked from the list
+    other = analyzed_photo(owner, album, samples, 'group')
+    picked = owner.post(f"/api/photos/{other['id']}/faces/1", json={'person_id': minji['id']}).json()
+    assert picked['faces'][1]['person_id'] == minji['id'] and [p['id'] for p in picked['people']] == [minji['id']]
+    # reassigning drops the old face link
+    moved = owner.post(f"/api/photos/{other['id']}/faces/1", json={'ignore': True}).json()
+    assert moved['people'] == [] and moved['unknown_faces'] == 1
+
+
+def test_who_is_this_rejects_bad_requests(lambda_mode):
+    owner, _, outsider, album, samples, _, _ = lambda_mode
+    photo = analyzed_photo(owner, album, samples)
+    url = f"/api/photos/{photo['id']}/faces"
+    assert owner.post(f'{url}/0', json={}).status_code == 422
+    assert owner.post(f'{url}/0', json={'name': '가', 'ignore': True}).status_code == 422
+    assert owner.post(f'{url}/0', json={'person_id': 'nope'}).status_code == 422
+    assert owner.post(f'{url}/5', json={'ignore': True}).status_code == 404
+    assert outsider.post(f'{url}/0', json={'ignore': True}).status_code in (403, 404)
+
+
+def test_parse_people_clamps_and_drops_bad_boxes(monkeypatch):
+    handler = load_handler(monkeypatch)
+    text = json.dumps({'scene': '바다', 'people_count': 1, 'people': [
+        {'box': [0.9, -0.1, 0.5, 0.3], 'description': '오른쪽 끝'},
+        {'box': [0.2, 0.2, 0, 0.1]}, {'box': 'x'}, 'nope', {'box': [0.1, 0.1, 0.1]}]})
+    result = handler.parse_result(text)
+    assert result['people'] == [{'box': {'left': 0.9, 'top': 0.0, 'width': 0.1, 'height': 0.3},
+                                 'description': '오른쪽 끝'}]
+    assert result['people_count'] == 1
+
+
 # --- Lambda handler -----------------------------------------------------------------
 
 def load_handler(monkeypatch):
@@ -130,7 +198,7 @@ def test_handler_calls_claude_and_retries_until_photo_exists(monkeypatch):
     results = [body for url, body, _ in calls if url != handler.CLAUDE_URL]
     assert len(results) == 2  # 404 한 번 뒤 재시도
     assert results[-1] | {} == {'key': 'moacut/albums/a1/photos/p1/display.jpg', 'scene': '바다',
-                                'tags': ['바다', '파도'], 'people_count': 3, 'model': 'claude-x',
+                                'tags': ['바다', '파도'], 'people_count': 3, 'people': [], 'model': 'claude-x',
                                 'elapsed_ms': results[-1]['elapsed_ms']}
 
 

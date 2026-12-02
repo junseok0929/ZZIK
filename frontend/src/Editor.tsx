@@ -5,6 +5,7 @@ import { AlertCircle, ArrowLeft, ArrowLeftRight, Check, CheckCircle2, ChevronDow
 import { api, downloadPhoto, patch, post, remove, timeLabel } from './api';
 import { Avatar, ErrorBox, Spinner } from './ui';
 import type { Album, Photo, User, Version } from './types';
+import WhoIsThis from './WhoIsThis';
 import './Editor.css';
 
 type DetailPhoto = Photo & { uploader_id?: string; analysis_metadata?: Record<string, unknown> };
@@ -132,6 +133,12 @@ export default function Editor({ photoId, album, user, onClose, onChanged, onDel
   const canRequestReview = missingAccounts.length === 0 && (noFaces || personTargets.length > 0);
   const myTarget = selected?.targets.find(target => target.user_id === user.id);
   const canDelete = !!photo && (photo.uploader_id === user.id || album.members.some(member => member.id === user.id && member.role === 'owner'));
+  const askedWho = useRef(false);
+  useEffect(() => {
+    if (askedWho.current || !photo) return;
+    askedWho.current = true;
+    if (photo.faces?.some(face => !face.person_id && !face.ignored)) setTab('info');
+  }, [photo]);
   const isSample = photo?.analysis_provider === 'fixture' || photo?.analysis_mode === 'fixture' || photo?.analysis_mode === 'sample';
   const analysisMetadata = photo?.analysis_metadata;
   const recordedDuration = typeof analysisMetadata?.elapsed_ms === 'number' && Number.isFinite(analysisMetadata.elapsed_ms) && analysisMetadata.elapsed_ms >= 0 ? analysisMetadata.elapsed_ms : null;
@@ -237,8 +244,9 @@ export default function Editor({ photoId, album, user, onClose, onChanged, onDel
             </>}
           </>}
           {tab === 'info' && <>
+            <WhoIsThis photo={photo} album={album} busy={busy} onLabel={(index, label, success) => void act(() => post(`/photos/${photoId}/faces/${index}`, label), success)}/>
             <div className="editor-section-heading"><h3>사진 속 사람들</h3><button className="editor-text-button" onClick={() => { setPeopleIds(photo.people.map(person => person.id)); setEditingPeople(!editingPeople); }}>{editingPeople ? '닫기' : '수정'}</button></div>
-            {editingPeople ? <div className="editor-people-edit">{album.people.length ? album.people.map(person => <label key={person.id}><input type="checkbox" checked={peopleIds.includes(person.id)} onChange={event => setPeopleIds(current => event.target.checked ? [...current, person.id] : current.filter(id => id !== person.id))}/><Avatar name={person.name} url={person.reference_url} size={32}/><span>{person.name}<small>{person.user_id ? '계정 연결됨' : '계정 미연결'}</small></span></label>) : <p className="editor-help">앨범에서 기준 인물을 먼저 등록해 주세요.</p>}<p className="editor-help">등장 인물을 바꾸면 기존 승인과 최종본을 다시 확인해야 해요.</p><button className="editor-button primary full" disabled={busy} onClick={() => void act(async () => { await api(`/photos/${photoId}/people`, { method: 'PUT', body: JSON.stringify({ person_ids: peopleIds }) }); setEditingPeople(false); setConfirmed(false); }, '등장 인물을 저장했어요.')}>등장 인물 저장</button></div> : <div className="editor-people-display">{photo.people.length ? photo.people.map(person => <span key={person.id}><Avatar name={person.name} url={person.reference_url || album.people.find(p => p.id === person.id)?.reference_url} size={45}/><strong>{person.name}</strong><small>{person.source === 'manual' ? '직접 연결' : person.source === 'auto' ? isSample ? '샘플 분석' : '자동 분석' : '연결 정보'}</small></span>) : <p className="editor-help">확인된 인물이 없어요. 사진에 나온 인물을 직접 연결할 수 있어요.</p>}</div>}
+            {editingPeople ? <div className="editor-people-edit">{album.people.length ? album.people.map(person => <label key={person.id}><input type="checkbox" checked={peopleIds.includes(person.id)} onChange={event => setPeopleIds(current => event.target.checked ? [...current, person.id] : current.filter(id => id !== person.id))}/><Avatar name={person.name} url={person.reference_url} size={32}/><span>{person.name}<small>{person.user_id ? '계정 연결됨' : '계정 미연결'}</small></span></label>) : <p className="editor-help">앨범에서 기준 인물을 먼저 등록해 주세요.</p>}<p className="editor-help">등장 인물을 바꾸면 기존 승인과 최종본을 다시 확인해야 해요.</p><button className="editor-button primary full" disabled={busy} onClick={() => void act(async () => { await api(`/photos/${photoId}/people`, { method: 'PUT', body: JSON.stringify({ person_ids: peopleIds }) }); setEditingPeople(false); setConfirmed(false); }, '등장 인물을 저장했어요.')}>등장 인물 저장</button></div> : <div className="editor-people-display">{photo.people.length ? photo.people.map(person => <span key={person.id}><Avatar name={person.name} url={person.reference_url || album.people.find(p => p.id === person.id)?.reference_url} size={45}/><strong>{person.name}</strong><small>{person.source === 'manual' ? '직접 연결' : person.source === 'face' ? '얼굴 확인' : person.source === 'auto' ? isSample ? '샘플 분석' : '자동 분석' : '연결 정보'}</small></span>) : <p className="editor-help">확인된 인물이 없어요. 사진에 나온 인물을 직접 연결할 수 있어요.</p>}</div>}
             {photo.people.some(person => person.source === 'manual') && <p className="editor-help">직접 연결한 인물은 재분석 후에도 유지돼요. 얼굴 감지 수와 직접 연결한 인물 수는 다를 수 있어요.</p>}
             <div className="editor-analysis-info"><span className={`editor-status-dot ${photo.analysis_status}`}/><strong>{analysisLabels[photo.analysis_status] || '분석 상태 확인 중'}</strong>{isSample && <span className="editor-sample-label">샘플</span>}</div>
             <p className="editor-help">{photo.analysis_status === 'completed' ? `감지된 얼굴 ${photo.face_count}명 · 미확정 ${photo.unknown_faces}명` : '사진 저장과 인물 분석은 따로 진행돼요.'}</p>

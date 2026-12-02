@@ -32,9 +32,13 @@ PROMPT = (
     '이 여행 사진을 분류해 주세요. 다른 말 없이 JSON 객체 하나만 답하세요.\n'
     '{"scene": "장면을 나타내는 한국어 단어 하나 (예: 바다, 산, 음식, 카페, 야경, 노을, 도시, 실내)",'
     ' "tags": ["사진 속 대상을 나타내는 한국어 단어, 최대 5개"],'
-    ' "people_count": 사진에 보이는 사람 수 (정수)}\n'
-    '사람이 누구인지는 추측하지 마세요.'
+    ' "people_count": 사진에 보이는 사람 수 (정수),'
+    ' "people": [{"box": [left, top, width, height], "description": "위치와 옷차림 등 짧은 한국어 설명"}]}\n'
+    'people에는 얼굴이 보이는 사람을 왼쪽부터 최대 20명 넣으세요. box는 그 사람의 얼굴(머리)을 감싸는 상자이고,'
+    ' 사진 너비·높이에 대한 0~1 비율입니다. 얼굴이 보이는 사람이 없으면 빈 배열로 두세요.\n'
+    '사람이 누구인지, 이름이나 신원은 추측하지 마세요.'
 )
+MAX_PEOPLE = 20
 DISPLAY_KEY = re.compile(r'(?:.+/)?albums/[^/]+/photos/[^/]+/display\.jpg')
 
 s3 = boto3.client('s3')
@@ -43,7 +47,7 @@ s3 = boto3.client('s3')
 def claude_classify(image: bytes) -> dict:
     body = {
         'model': os.environ.get('CLAUDE_MODEL', 'claude-haiku-5-5'),
-        'max_tokens': 300,
+        'max_tokens': 2000,
         'messages': [{'role': 'user', 'content': [
             {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/jpeg',
                                          'data': base64.b64encode(image).decode()}},
@@ -71,11 +75,36 @@ def parse_result(text: str) -> dict:
     raw = json.loads(match.group(0))
     scene = str(raw.get('scene') or '').strip()[:40] or None
     tags = [str(tag).strip()[:30] for tag in raw.get('tags') or [] if str(tag).strip()][:5]
+    faces = parse_people(raw.get('people'))
     try:
         people = max(0, min(500, int(raw.get('people_count') or 0)))
     except (TypeError, ValueError):
         people = 0
-    return {'scene': scene, 'tags': tags, 'people_count': people}
+    return {'scene': scene, 'tags': tags, 'people_count': max(people, len(faces)), 'people': faces}
+
+
+def parse_people(raw) -> list[dict]:
+    """Keep only well-formed boxes, clamped to the image. Claude's boxes are approximate."""
+    faces = []
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict):
+            continue
+        box = item.get('box')
+        try:
+            left, top, width, height = (float(value) for value in box)
+        except (TypeError, ValueError):
+            continue
+        left, top = min(max(left, 0.0), 1.0), min(max(top, 0.0), 1.0)
+        width, height = min(width, 1.0 - left), min(height, 1.0 - top)
+        if width <= 0.005 or height <= 0.005:
+            continue
+        description = str(item.get('description') or '').strip()[:80]
+        faces.append({'box': {'left': round(left, 4), 'top': round(top, 4),
+                              'width': round(width, 4), 'height': round(height, 4)},
+                      'description': description})
+        if len(faces) == MAX_PEOPLE:
+            break
+    return faces
 
 
 def post_result(payload: dict, attempts: int = 5):

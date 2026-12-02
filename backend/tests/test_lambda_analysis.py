@@ -286,7 +286,12 @@ STRANGER = unit((3, 1))
 def fake_vectors(monkeypatch):
     queue = []
     monkeypatch.setattr(main.face_ai, 'available', lambda: True)
-    monkeypatch.setattr(main.face_ai, 'embed_boxes', lambda data, boxes: queue.pop(0) if queue else [None] * len(boxes))
+    def analyze(data, boxes, find_extra=True):
+        item = queue.pop(0) if queue else [None] * len(boxes)
+        if isinstance(item, dict):  # {'faces': [...], 'extra': [...]} for tests of OpenCV-found faces
+            return item
+        return {'faces': [{'emb': v, 'px': 120, 'sharpness': 80.0} if v else None for v in item], 'extra': []}
+    monkeypatch.setattr(main.face_ai, 'analyze_photo', analyze)
     monkeypatch.setattr(main.face_ai, 'embed_largest', lambda data: None)
     return queue
 

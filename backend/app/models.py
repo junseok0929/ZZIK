@@ -184,6 +184,21 @@ class Notification(Base):
     read: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
+class FaceFeedback(Base):
+    """What members did with an automatic face match, to check the matching thresholds.
+    Scores only: never face vectors, names or photo ids. Deleted when face matching is turned off."""
+    __tablename__ = 'face_feedback'
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    album_id: Mapped[str] = mapped_column(ForeignKey('albums.id', ondelete='CASCADE'), index=True)
+    kind: Mapped[str] = mapped_column(String(20))  # auto | suggestion | manual
+    outcome: Mapped[str] = mapped_column(String(20))  # accepted | rejected | corrected | excluded | named
+    score: Mapped[float | None] = mapped_column(Float, nullable=True)  # best sample similarity of the proposed person
+    top3: Mapped[float | None] = mapped_column(Float, nullable=True)  # average of that person's best 3 samples
+    margin: Mapped[float | None] = mapped_column(Float, nullable=True)  # gap to the next person
+    true_score: Mapped[float | None] = mapped_column(Float, nullable=True)  # score of the person the member chose
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
 class FaceGroup(Base):
     __tablename__ = 'face_groups'
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)

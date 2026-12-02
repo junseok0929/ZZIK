@@ -128,6 +128,15 @@ EC2를 중지했다가 켜면 공인 IP가 바뀐다. 그때는 `.env` 의 `ALLO
 - 멤버가 "이 사람은 누구예요?"에서 이름을 붙인 얼굴만 그 인물의 기준이 된다. 닮은 정도(코사인 유사도)가 `FACE_AUTO_MATCH`(기본 0.42) 이상이면 자동으로 이름을 붙이고, `FACE_SUGGEST_MATCH`(기본 0.30) 이상이면 "OO님일까요?"로 묻기만 한다.
 - 얼굴 특징값은 DB(`photos.faces`, `people.face_samples`)에만 있고 API 응답에는 나가지 않는다. 앨범 설정에서 "얼굴 자동 인식"을 끄면 모두 삭제된다.
 - 기능을 넣기 전에 분석된 사진은 "분석 다시하기"를 누르면 특징값이 생긴다.
+- 특징값은 S3의 원본 사진에서 뽑는다(얼굴 주변만 잘라 보고, 1600만 화소가 넘으면 절반 크기로 읽어 메모리를 아낀다). 원본 전체도 YuNet으로 훑어서 Claude 상자와 겹치지 않는 얼굴(신뢰도 `FACE_EXTRA_MIN_SCORE` 0.85 이상, 원본 기준 폭 `FACE_EXTRA_MIN_PX` 40px 이상, 사진당 최대 10개)을 "새로 찾은 얼굴"(`source`/`detector`='opencv')로 추가한다.
+- 자동 지정은 세 가지를 모두 넘겨야 한다: 가장 닮은 기준 얼굴 점수, 그 인물의 상위 3개 평균, 1등과 2등 인물의 점수 차(`FACE_MATCH_MARGIN`, 기본 0.05). 하나라도 못 넘으면 "OO님일까요?" 제안만 한다.
+- 기준 얼굴은 한 사람당 30장까지다. 넘치면 서로 가장 비슷한 쌍 중 하나를 지워 다양한 각도·조명을 남긴다. 너무 작거나(`FACE_SAMPLE_MIN_PX` 48px 미만) 흐린(`FACE_SAMPLE_MIN_SHARPNESS` 20 미만) 얼굴은 기준으로 저장하지 않는다.
+- 멤버의 응답(자동 지정 유지/수정/제외, 제안 수락/거절, 직접 지정)은 점수만 `face_feedback` 테이블(마이그레이션 0005)에 남는다. 특징값은 넣지 않고, 얼굴 자동 인식을 끄면 그 앨범의 기록도 지워진다. 기준값별 정밀도·재현율 확인:
+
+  ```bash
+  docker compose cp scripts/evaluate_face_thresholds.py api:/tmp/evaluate_face_thresholds.py
+  docker compose exec api python /tmp/evaluate_face_thresholds.py --album <앨범 ID>
+  ```
 
 ## EC2를 다시 켰을 때 (공인 IP 자동 반영)
 

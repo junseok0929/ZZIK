@@ -211,8 +211,9 @@ def clear_face_data(db,album_id):
     for person in db.scalars(select(Person).where(Person.album_id==album_id)).all():
         person.face_samples=None
     for photo in db.scalars(select(Photo).where(Photo.album_id==album_id)).all():
-        if any('embedding' in f or 'suggested_person_id' in f for f in photo.faces or []):
-            photo.faces=[{k:v for k,v in f.items() if k not in {'embedding','suggested_person_id','suggested_similarity'}} for f in photo.faces]
+        if any(FACE_DATA_KEYS & set(f) for f in photo.faces or []):
+            photo.faces=[{k:v for k,v in f.items() if k not in FACE_DATA_KEYS} for f in photo.faces]
+    db.execute(delete(FaceFeedback).where(FaceFeedback.album_id==album_id))
 
 
 @app.post('/api/albums/{album_id}/invite')
@@ -534,6 +535,10 @@ def set_people(photo_id:str,body:PeopleSet,user=Depends(auth),db:DBSession=Depen
     if valid!=wanted: fail(422,'INVALID_PERSON','이 앨범의 인물만 연결할 수 있어요.')
     existing={row.person_id:row for row in db.scalars(select(PhotoPerson).where(PhotoPerson.photo_id==p.id))}
     before={pid for pid,row in existing.items() if not row.excluded}
+    for pid in before-wanted:
+        if existing[pid].source=='face_auto':
+            face=next((f for f in p.faces or [] if f.get('person_id')==pid and f.get('source')=='auto'),None)
+            if face: record_feedback(db,p.album_id,'auto','excluded',face.get('match') or {'score':face.get('similarity')})
     for pid,row in existing.items():
         row.excluded=pid not in wanted
         row.source='manual'
@@ -572,6 +577,19 @@ def trigger_lambda_analysis(photos):
     for photo in photos:
         try: storage.retrigger(photo.display_key)
         except Exception: log.exception('Lambda re-trigger failed for photo %s',photo.id)
+
+
+def new_opencv_faces(claude_boxes,extras):
+    """Faces OpenCV found that don't overlap any face Claude found (by IoU or by centre)."""
+    def inside(box,other):
+        cx,cy=box['left']+box['width']/2,box['top']+box['height']/2
+        return other['left']<=cx<=other['left']+other['width'] and other['top']<=cy<=other['top']+other['height']
+    kept=[]
+    for extra in extras:
+        others=claude_boxes+[k['box'] for k in kept]
+        if any(box_overlap(extra['box'],o)>=.15 or inside(extra['box'],o) or inside(o,extra['box']) for o in others): continue
+        kept.append(extra)
+    return kept
 
 
 def box_overlap(a,b):
@@ -620,13 +638,16 @@ def receive_analysis_result(body:AnalysisResultIn,request:Request,db:DBSession=D
     match=DISPLAY_KEY.fullmatch(body.key)
     if not match: fail(422,'INVALID_KEY','사진 표시용 파일 경로가 아니에요.')
     album_id,photo_id=match.groups()
-    # Face vectors need the image and some CPU, so they are made before any lock is taken.
-    vectors=[None]*len(body.people)
+    # Face vectors need the original and some CPU, so they are made before any lock is taken.
+    # The original (not the 1600px copy) keeps small faces usable; OpenCV also looks for faces Claude missed.
+    infos,extras=[None]*len(body.people),[]
     album=db.get(Album,album_id)
-    if not body.error and body.people and album and album.face_matching is not False and face_ai.available():
-        display_key=db.scalar(select(Photo.display_key).where(Photo.id==photo_id,Photo.album_id==album_id))
+    if not body.error and album and album.face_matching is not False and face_ai.available():
+        original_key=db.scalar(select(Photo.original_key).where(Photo.id==photo_id,Photo.album_id==album_id))
         try:
-            if display_key: vectors=face_ai.embed_boxes(get_storage().get(display_key),[f.box.model_dump() for f in body.people])
+            if original_key:
+                found=face_ai.analyze_photo(get_storage().get(original_key),[f.box.model_dump() for f in body.people])
+                infos,extras=found['faces'],found['extra']
         except Exception: log.exception('Face vectors skipped for %s',photo_id)
     db.rollback()
     lock_album(db,album_id)
@@ -647,16 +668,26 @@ def receive_analysis_result(body:AnalysisResultIn,request:Request,db:DBSession=D
         # Claude locates people but never identifies them; members answer "who is this?".
         # On a re-analysis, answers already given carry over to the new box at the same spot.
         old=[f for f in photo.faces or [] if f.get('person_id') or f.get('ignored')]
+        fresh=[]
+        for face,info in zip(body.people,infos):
+            fresh.append((dict(box=face.box.model_dump(),source='claude',detector='claude',
+                               description=face.description.strip(),eyes_open=face.eyes_open),info))
+        for extra in new_opencv_faces([f['box'] for f,_ in fresh],extras)[:max(0,50-len(fresh))]:
+            fresh.append((dict(box=extra['box'],source='opencv',detector='opencv',description='새로 찾은 얼굴',
+                               eyes_open=None,detect_score=extra['score']),extra['info']))
         faces=[]
-        for face,vector in zip(body.people,vectors):
-            box=face.box.model_dump()
-            entry={'box':box,'person_id':None,'similarity':None,'source':'claude','description':face.description.strip(),'eyes_open':face.eyes_open}
-            if vector: entry['embedding']=vector
+        for entry,info in fresh:
+            box=entry['box']
+            entry.update(person_id=None,similarity=None)
+            if info and info.get('emb'):
+                entry['embedding']=info['emb']
+                entry['face_quality']={'px':info['px'],'sharpness':info['sharpness']}
             match=max(old,key=lambda f:box_overlap(f.get('box') or {},box),default=None)
             if match and box_overlap(match.get('box') or {},box)>=.4:
                 old.remove(match)
                 entry.update(person_id=match.get('person_id'),ignored=bool(match.get('ignored')),
-                             source=match.get('source') or 'claude',similarity=match.get('similarity'))
+                             source=match.get('source') or entry['source'],similarity=match.get('similarity'))
+                if match.get('match'): entry['match']=match['match']
             faces.append(entry)
         kept={f['person_id'] for f in faces if f['person_id']}
         for gone in {f.get('person_id') for f in old}-kept-{None}:
@@ -688,6 +719,8 @@ def unknown_face_count(faces):
 
 
 FACE_SOURCES={'face','face_auto'}
+# Face-recognition values stored on faces; all removed when an album turns face matching off.
+FACE_DATA_KEYS={'embedding','suggested_person_id','suggested_similarity','match','face_quality'}
 
 
 def album_face_samples(db,album_id):
@@ -697,32 +730,58 @@ def album_face_samples(db,album_id):
 
 
 def match_faces(db,photo,faces,samples):
-    """Name unnamed faces from people members already named: a confident match is assigned,
-    a likely one is only suggested. Returns the person ids newly assigned to this photo."""
+    """Name unnamed faces from people members already named. A face is named automatically only
+    when its best person passes AUTO_MATCH on both the single best sample and the average of the
+    best 3, and leads the next person by MARGIN; otherwise a likely person is only suggested.
+    Returns the person ids newly assigned to this photo."""
     # A person a member removed from this photo on purpose is never put back automatically.
     excluded=set(db.scalars(select(PhotoPerson.person_id).where(PhotoPerson.photo_id==photo.id,PhotoPerson.excluded==True)))
     taken={f.get('person_id') for f in faces if f.get('person_id')}|excluded
     candidates=[]
     for index,face in enumerate(faces):
         if face.get('person_id') or face.get('ignored'): continue
-        face.pop('suggested_person_id',None); face.pop('suggested_similarity',None)
+        for key in ('suggested_person_id','suggested_similarity','match'): face.pop(key,None)
         if not face.get('embedding'): continue
-        for person_id,vectors in samples.items():
-            score=max((face_ai.similarity(face['embedding'],v) for v in vectors),default=0)
-            if score>=face_ai.SUGGEST_MATCH: candidates.append((score,index,person_id))
+        ranked=face_ai.rank(face['embedding'],samples)
+        for best,top,person_id in ranked:
+            if best<face_ai.SUGGEST_MATCH: break
+            runner=max((b for b,_,other in ranked if other!=person_id),default=0.0)
+            candidates.append((best,index,person_id,top,best-runner))
     added,done=set(),set()
-    for score,index,person_id in sorted(candidates,reverse=True):
+    for best,index,person_id,top,margin in sorted(candidates,key=lambda c:c[0],reverse=True):
         if index in done or person_id in taken: continue
         done.add(index)
-        if score>=face_ai.AUTO_MATCH:
-            faces[index]=dict(faces[index],person_id=person_id,source='auto',similarity=round(score,3))
+        stats={'score':round(best,3),'top3':round(top,3),'margin':round(margin,3)}
+        if best>=face_ai.AUTO_MATCH and top>=face_ai.AUTO_MATCH and margin>=face_ai.MARGIN:
+            faces[index]=dict(faces[index],person_id=person_id,source='auto',similarity=round(best,3),match=stats)
             taken.add(person_id); added.add(person_id)
         else:
-            faces[index]=dict(faces[index],suggested_person_id=person_id,suggested_similarity=round(score,3))
+            faces[index]=dict(faces[index],suggested_person_id=person_id,suggested_similarity=round(best,3),match=stats)
     for person_id in added:
         if not db.get(PhotoPerson,(photo.id,person_id)):
             db.add(PhotoPerson(photo_id=photo.id,person_id=person_id,source='face_auto',excluded=False))
     return added
+
+
+def record_feedback(db,album_id,kind,outcome,stats=None,true_score=None):
+    """Keep what a member did with an automatic match (scores only) for threshold checks."""
+    stats=stats or {}
+    db.add(FaceFeedback(album_id=album_id,kind=kind,outcome=outcome,score=stats.get('score'),
+                        top3=stats.get('top3'),margin=stats.get('margin'),true_score=true_score))
+
+
+def face_feedback(db,album_id,face,label_person,ignored,samples):
+    """Feedback for labeling one face: answering an auto match, a suggestion, or naming it by hand."""
+    stats=face.get('match') or ({'score':face.get('similarity')} if face.get('similarity') is not None else None)
+    true_score=face_ai.score_for(face['embedding'],samples.get(label_person,[])) if face.get('embedding') and label_person else None
+    if face.get('person_id') and face.get('source')=='auto':
+        outcome='accepted' if label_person==face['person_id'] else 'excluded' if ignored else 'corrected'
+        record_feedback(db,album_id,'auto',outcome,stats,true_score)
+    elif face.get('suggested_person_id'):
+        record_feedback(db,album_id,'suggestion','accepted' if label_person==face['suggested_person_id'] else 'rejected',
+                        stats or {'score':face.get('suggested_similarity')},true_score)
+    elif not face.get('person_id') and true_score is not None:
+        record_feedback(db,album_id,'manual','named',None,true_score)  # a match the server missed
 
 
 def rematch_album(db,album_id,skip_photo_id=None):
@@ -746,11 +805,12 @@ def rematch_album(db,album_id,skip_photo_id=None):
     return found
 
 
-def remember_face(person,photo_id,index,vector):
-    """Keep a member-confirmed face as a sample for this person (newest first, bounded)."""
+def remember_face(person,photo_id,index,vector,quality=None):
+    """Keep a member-confirmed face as a sample for this person. Tiny or blurry faces are not kept;
+    past MAX_SAMPLES the most alike samples are dropped first so varied angles and lighting stay."""
     samples=[s for s in person.face_samples or [] if not (s.get('photo_id')==photo_id and s.get('face')==index)]
-    if vector: samples.insert(0,{'photo_id':photo_id,'face':index,'emb':vector})
-    person.face_samples=samples[:face_ai.MAX_SAMPLES] or None
+    if vector and face_ai.good_sample(quality): samples.insert(0,{'photo_id':photo_id,'face':index,'emb':vector})
+    person.face_samples=face_ai.prune_samples(samples) or None
 
 
 def forget_face(db,album_id,photo_id,index):
@@ -770,12 +830,15 @@ def label_face(photo_id:str,index:int,body:FaceLabel,user=Depends(auth),db:DBSes
     album_id=p.album_id
     matching=db.scalar(select(Album.face_matching).where(Album.id==album_id)) is not False
     vector=p.faces[index].get('embedding')
+    quality=p.faces[index].get('face_quality')
     person_id=body.person_id
     display=None
-    if body.name and body.name.strip() or (matching and not vector and not body.ignore):
+    if body.name and body.name.strip():
         display=get_storage().get(p.display_key)
-    if matching and not vector and display and not body.ignore:
-        vector=face_ai.embed_boxes(display,[box])[0]  # photos analysed before face matching existed
+    if matching and not vector and not body.ignore:
+        # Photos analysed before face matching existed: read the face from the original.
+        info=face_ai.analyze_photo(get_storage().get(p.original_key),[box],find_extra=False)['faces'][0]
+        if info: vector,quality=info['emb'],{'px':info['px'],'sharpness':info['sharpness']}
     if body.name and body.name.strip():
         try: data=crop_face(display,box)
         except ImageError as exc: fail(422,exc.code,exc.message)
@@ -791,14 +854,19 @@ def label_face(photo_id:str,index:int,body:FaceLabel,user=Depends(auth),db:DBSes
     if person_id and not db.scalar(select(Person.id).where(Person.id==person_id,Person.album_id==p.album_id)):
         fail(422,'INVALID_PERSON','이 앨범의 인물만 고를 수 있어요.')
     previous=faces[index].get('person_id')
-    faces[index]={k:v for k,v in faces[index].items() if k not in {'suggested_person_id','suggested_similarity'}}
-    faces[index].update(person_id=person_id,ignored=bool(body.ignore),source='claude',similarity=None)
+    if matching:
+        before=dict(faces[index],embedding=vector) if vector else faces[index]
+        face_feedback(db,album_id,before,person_id,bool(body.ignore),album_face_samples(db,album_id))
+    detector=faces[index].get('detector','claude')
+    faces[index]={k:v for k,v in faces[index].items() if k not in {'suggested_person_id','suggested_similarity','match'}}
+    faces[index].update(person_id=person_id,ignored=bool(body.ignore),source=detector,similarity=None)
     if matching and vector: faces[index]['embedding']=vector
+    if matching and quality: faces[index]['face_quality']=quality
     # One person appears once per photo: picking someone already on another face moves them here.
     moved=[i for i,f in enumerate(faces) if i!=index and person_id and f.get('person_id')==person_id]
     for i in moved:
-        faces[i]={k:v for k,v in faces[i].items() if k not in {'person_id','similarity'}}
-        faces[i].update(person_id=None,source='claude')
+        faces[i]={k:v for k,v in faces[i].items() if k not in {'person_id','similarity','match'}}
+        faces[i].update(person_id=None,source=faces[i].get('detector','claude'))
     still={f.get('person_id') for f in faces}
     changed=False
     if previous and previous not in still:
@@ -813,7 +881,7 @@ def label_face(photo_id:str,index:int,body:FaceLabel,user=Depends(auth),db:DBSes
     for i in [index,*moved]: forget_face(db,album_id,p.id,i)
     found=0
     if matching and person_id and vector:
-        remember_face(db.get(Person,person_id),p.id,index,vector)
+        remember_face(db.get(Person,person_id),p.id,index,vector,quality)
         db.flush()
         match_faces(db,p,faces,album_face_samples(db,album_id))
     p.faces=faces

@@ -172,3 +172,4 @@
 .who-suggest span {display: inline-flex; align-items: center; gap: 6px; font-weight: 600}
 
 .editor-subheading {margin: 14px 0 2px; font-size: 13px; font-weight: 700}
+.who-new {display: inline-block; margin-right: 4px; padding: 1px 6px; border-radius: 99px; background: rgba(40, 100, 255, .12); color: var(--editor-accent, #2864ff); font-weight: 600}

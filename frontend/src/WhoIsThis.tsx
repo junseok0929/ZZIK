@@ -71,7 +71,7 @@ export default function WhoIsThis({ photo, album, busy, onLabel }: {
       {unknown.map(({ face, index }) => { const guess = personOf(face.suggested_person_id); return <article className="who-card" key={index}>
         <div className="who-face" role="img" aria-label={face.description || `${index + 1}번째 사람`} style={faceStyle(photo.display_url, face.box)}/>
         <div className="who-body">
-          <small>{face.description || `${index + 1}번째 사람`}</small>
+          <small>{face.detector === 'opencv' ? <><span className="who-new">새로 찾은 얼굴</span> Claude가 놓친 얼굴을 서버가 찾았어요</> : face.description || `${index + 1}번째 사람`}</small>
           {guess && !taken.has(guess.id) && <div className="who-suggest">
             <span><Avatar name={guess.name} url={guess.reference_url} size={22}/>{guess.name}님일까요?</span>
             <button className="editor-button small" disabled={busy} onClick={() => onLabel(index, { person_id: guess.id }, `${guess.name}님으로 저장했어요.`)}><Check size={14}/>맞아요</button>

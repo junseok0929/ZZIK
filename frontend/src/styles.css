@@ -232,6 +232,10 @@ img { max-width: 100%; }
 .modal form>label, .login-form form>label { display: grid; gap: 7px; font-size: 12px; font-weight: 500; color: #5c6b85; }
 .modal form input, .modal form select, .modal form textarea { width: 100%; font-size: 13px; }
 .modal-footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.upload-confirm { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 16px; padding: 12px 14px; border-radius: 12px; background: #fff4ec; border: 1px solid #f1c9b1; }
+.upload-confirm p { display: flex; flex-direction: column; gap: 3px; margin: 0; font-size: 13px; }
+.upload-confirm p span { color: var(--muted, #646771); font-size: 12px; }
+.upload-confirm>div { display: flex; gap: 8px; margin-left: auto; }
 .panel-note { display: flex; align-items: flex-start; gap: 8px; background: var(--bg); color: var(--muted); font-size: 11px; line-height: 1.7; padding: 11px; border-radius: 6px; margin: 14px 0; }
 .panel-note svg { margin-top: 2px; }
 .drop-zone { border: 1px dashed #b9c9e3; background: var(--bg); text-align: center; border-radius: 9px; padding: 25px 15px; }
@@ -417,7 +421,8 @@ img { max-width: 100%; }
   .selection-bar .button { font-size: 11px; padding: 8px; min-height: 35px; gap: 4px; }
   .selection-bar .button svg { width: 14px; }
   .mobile-nav { display: flex; position: fixed; bottom: 0; left: 0; right: 0; z-index: 30; background: #fffffffa; border-top: 1px solid var(--border); padding: 11px 16px calc(12px + env(safe-area-inset-bottom)); justify-content: space-around; }
-  .mobile-nav button { display: flex; flex-direction: column; align-items: center; gap: 5px; font-size: 11px; color: #646771; padding: 0 15px; }
+  .mobile-nav button { display: flex; flex-direction: column; align-items: center; gap: 5px; font-size: 11px; color: #646771; padding: 0 8px; }
+  .view-albums .mobile-create-album { bottom: calc(24px + env(safe-area-inset-bottom)); }
   .mobile-nav button.active { color: var(--accent); font-weight: 600; }
   .grid-footnote { font-size: 11px; margin-top: 12px; }
   .advanced-filters { gap: 9px; padding: 11px; }

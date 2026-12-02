@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { AlertCircle, Check, CloudUpload, FileImage, LoaderCircle, RotateCcw, ScanFace, X } from 'lucide-react';
-import { api, isBrowserDemo, newId } from './api';
+import { api, ApiError, isBrowserDemo, newId } from './api';
 import { Modal } from './ui';
 import type { Photo } from './types';
 
@@ -19,6 +19,9 @@ function analysisText(analysis: Analysis) {
   if (analysis.unknown) parts.push(`이름 확인할 얼굴 ${analysis.unknown}명`);
   return `분석 완료 · ${parts.join(' · ')}`;
 }
+// A rejected file (wrong format, too big) fails the same way again; network and server hiccups are worth retrying.
+const retryableError = (error: unknown) => !(error instanceof ApiError) || error.status >= 500 || [408, 429].includes(error.status);
+const sendable = (entry: Entry) => entry.state === 'waiting' || (entry.state === 'failed' && entry.retryable);
 const MAX_FILE_SIZE = 25 * 1024 * 1024;
 // Windows Chrome often reports HEIC with an empty type, so the extension counts too.
 const isHeic = (file: File) => /^image\/hei[cf]/i.test(file.type) || /\.hei[cf]$/i.test(file.name);
@@ -36,6 +39,7 @@ export default function Upload({ albumId, onClose }: { albumId: string; onClose:
   const [running, setRunning] = useState(false);
   const [drag, setDrag] = useState(false);
   const [message, setMessage] = useState('');
+  const [confirmResume, setConfirmResume] = useState(false);
   const files = useRef<HTMLInputElement>(null);
   const client = useQueryClient();
   const entryRef = useRef(entries); entryRef.current = entries;
@@ -83,9 +87,11 @@ export default function Upload({ albumId, onClose }: { albumId: string; onClose:
     if (mounted.current) setEntries(current => current.map(entry => entry.id === id ? { ...entry, ...data } : entry));
   }
 
-  async function upload(retry = false) {
+  // Sends everything not saved yet: new photos, ones stopped midway and ones that failed for a temporary reason.
+  async function upload() {
     if (runningRef.current) return;
-    const queue = entryRef.current.filter(entry => retry ? entry.state === 'failed' && entry.retryable : entry.state === 'waiting');
+    setConfirmResume(false);
+    const queue = entryRef.current.filter(sendable);
     if (!queue.length) return;
     runningRef.current = true; setRunning(true); setMessage('');
     const controller = new AbortController(); controllerRef.current = controller;
@@ -99,7 +105,7 @@ export default function Upload({ albumId, onClose }: { albumId: string; onClose:
           const photo = await api<Photo>(`/albums/${albumId}/photos`, { method: 'POST', body: data, signal: controller.signal });
           update(entry.id, isBrowserDemo ? { state: 'success', retryable: false } : { state: 'success', retryable: false, photoId: photo.id, analysis: analysisOf(photo) });
         } catch (error) {
-          update(entry.id, controller.signal.aborted ? { state: 'waiting', error: '전송을 멈췄어요. 다시 올려도 중복 저장되지 않아요.' } : { state: 'failed', error: (error as Error).message });
+          update(entry.id, controller.signal.aborted ? { state: 'waiting', error: '전송을 멈췄어요. 다시 올려도 중복 저장되지 않아요.' } : { state: 'failed', error: (error as Error).message, retryable: retryableError(error) });
         }
       }
     }
@@ -120,8 +126,9 @@ export default function Upload({ albumId, onClose }: { albumId: string; onClose:
   }
 
   const successes = entries.filter(entry => entry.state === 'success').length;
-  const retryable = entries.some(entry => entry.state === 'failed' && entry.retryable);
-  const waiting = entries.some(entry => entry.state === 'waiting');
+  const pending = entries.filter(sendable).length;
+  // Stopped or failed photos are only sent again after a confirmation, so a double tap on "전송 중단" can't resend them.
+  const interrupted = entries.filter(entry => sendable(entry) && (entry.state === 'failed' || !!entry.error)).length;
   const percentage = entries.length ? Math.round(successes / entries.length * 100) : 0;
   const analysed = entries.filter(entry => entry.analysis && !analysing(entry)).length;
   const tracked = entries.filter(entry => entry.photoId).length;
@@ -143,12 +150,13 @@ export default function Upload({ albumId, onClose }: { albumId: string; onClose:
     </>}
     {message && <p className="small-text muted" role="status">{message}</p>}
     <div className="panel-note"><FileImage size={16}/><span>한 번에 최대 3장씩 전송해요. 재시도해도 같은 사진이 중복 저장되지 않아요.{!isBrowserDemo && ' 저장된 사진은 바로 Claude가 분석해요. 창을 닫아도 분석은 계속돼요.'}</span></div>
-    <footer className="modal-footer">
-      {running ? <button className="button secondary" onClick={() => controllerRef.current?.abort()}>전송 중단</button> : <>
-        {retryable && <button className="button secondary" onClick={() => void upload(true)}><RotateCcw size={16}/>실패한 사진 재시도</button>}
-        {successes > 0 && !waiting && !retryable && <button className="button secondary" onClick={onClose}>앨범에서 보기</button>}
-      </>}
-      <button className="button primary" disabled={running || !waiting} onClick={() => void upload()}>{running ? <LoaderCircle className="spin" size={17}/> : <CloudUpload size={17}/>}사진 올리기</button>
-    </footer>
+    {confirmResume && !running ? <div className="upload-confirm" role="alertdialog" aria-label="다시 올리기 확인">
+      <p><strong>멈추거나 실패한 사진 {interrupted}장{pending > interrupted ? `과 새 사진 ${pending - interrupted}장` : ''}을 다시 올릴까요?</strong><span>이미 저장된 사진은 다시 올려도 중복 저장되지 않아요.</span></p>
+      <div><button className="button secondary" onClick={() => setConfirmResume(false)}>취소</button><button className="button primary" onClick={() => void upload()}><RotateCcw size={16}/>다시 올리기</button></div>
+    </div> : <footer className="modal-footer">
+      {running && <button className="button secondary" onClick={() => controllerRef.current?.abort()}>전송 중단</button>}
+      {!running && successes > 0 && !pending && <button className="button secondary" onClick={onClose}>앨범에서 보기</button>}
+      <button className="button primary" disabled={running || !pending} onClick={() => interrupted ? setConfirmResume(true) : void upload()}>{running ? <><LoaderCircle className="spin" size={17}/>올리는 중</> : interrupted ? <><RotateCcw size={17}/>남은 {pending}장 다시 올리기</> : <><CloudUpload size={17}/>사진 올리기</>}</button>
+    </footer>}
   </Modal>;
 }

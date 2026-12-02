@@ -39,6 +39,27 @@ PROMPT = (
     '사람이 누구인지, 이름이나 신원은 추측하지 마세요.'
 )
 MAX_PEOPLE = 20
+# Structured outputs: the API guarantees the answer is valid JSON in this shape
+# (Claude sometimes left a stray quote or comma in free-form JSON -> JSONDecodeError).
+RESULT_SCHEMA = {
+    'type': 'object',
+    'properties': {
+        'scene': {'type': 'string'},
+        'tags': {'type': 'array', 'items': {'type': 'string'}},
+        'people_count': {'type': 'integer'},
+        'people': {'type': 'array', 'items': {
+            'type': 'object',
+            'properties': {
+                'box': {'type': 'array', 'items': {'type': 'number'}},
+                'description': {'type': 'string'},
+            },
+            'required': ['box', 'description'],
+            'additionalProperties': False,
+        }},
+    },
+    'required': ['scene', 'tags', 'people_count', 'people'],
+    'additionalProperties': False,
+}
 DISPLAY_KEY = re.compile(r'(?:.+/)?albums/[^/]+/photos/[^/]+/display\.jpg')
 
 s3 = boto3.client('s3')
@@ -58,7 +79,8 @@ class ClaudeError(Exception):
 def claude_classify(image: bytes) -> dict:
     body = {
         'model': os.environ.get('CLAUDE_MODEL', 'claude-haiku-5-5'),
-        'max_tokens': 2000,
+        'max_tokens': 4000,
+        'output_config': {'format': {'type': 'json_schema', 'schema': RESULT_SCHEMA}},
         'messages': [{'role': 'user', 'content': [
             {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/jpeg',
                                          'data': base64.b64encode(image).decode()}},
@@ -76,6 +98,10 @@ def claude_classify(image: bytes) -> dict:
             data = json.load(response)
     except urllib.error.HTTPError as exc:
         raise ClaudeError(exc.code, exc.read()) from None
+    if data.get('stop_reason') == 'max_tokens':
+        raise ValueError('Claude 응답이 너무 길어 중간에 끊겼어요.')
+    if data.get('stop_reason') == 'refusal':
+        raise ValueError('Claude가 이 사진의 분석을 거절했어요.')
     text = ''.join(block.get('text', '') for block in data.get('content', []) if block.get('type') == 'text')
     return parse_result(text) | {'model': data.get('model') or body['model']}
 
@@ -152,6 +178,8 @@ def handle_record(record: dict):
     except Exception as exc:  # 분석 실패도 결과로 보내 화면에 '실패'로 남긴다.
         log.exception('Analysis failed for %s', key)
         reason = str(exc) if isinstance(exc, ClaudeError) else type(exc).__name__
+        if isinstance(exc, ValueError) and not isinstance(exc, json.JSONDecodeError):
+            reason = str(exc)
         payload['error'] = f'CLAUDE_ANALYSIS_FAILED: {reason}'[:500]
     payload['elapsed_ms'] = round((time.monotonic() - started) * 1000)
     result = post_result(payload)

@@ -194,6 +194,7 @@ def test_handler_calls_claude_and_retries_until_photo_exists(monkeypatch):
     monkeypatch.setenv('CLAUDE_TEMPERATURE', '0')  # left over in old deployments; must be ignored
     handler.lambda_handler(event('moacut/albums/a1/photos/p1/display.jpg'), None)
     claude = calls[0]
+    assert claude[1]['output_config']['format']['type'] == 'json_schema'
     assert 'temperature' not in claude[1] and claude[1]['messages'][0]['content'][0]['type'] == 'image'
     assert claude[2]['X-api-key'] == 'k'
     results = [body for url, body, _ in calls if url != handler.CLAUDE_URL]
@@ -340,3 +341,18 @@ def test_reanalyze_selected_photos_skips_ones_in_progress(lambda_mode, monkeypat
     assert sorted(touched) == sorted([display_key(done).removeprefix('moacut/'), display_key(failed).removeprefix('moacut/')])
     assert {owner.get(f"/api/photos/{p['id']}").json()['analysis_status'] for p in (done, failed)} == {'pending'}
     assert owner.post(url, json={'photo_ids': []}).status_code == 422
+
+
+def test_handler_reports_cut_off_answer_clearly(monkeypatch):
+    handler = load_handler(monkeypatch)
+    posted = []
+
+    def fake_urlopen(request, timeout):
+        if request.full_url == handler.CLAUDE_URL:
+            return FakeResponse(json.dumps({'stop_reason': 'max_tokens', 'content': [{'type': 'text', 'text': '{"scene": "바'}]}).encode())
+        posted.append(json.loads(request.data))
+        return FakeResponse(b'{}')
+
+    monkeypatch.setattr(handler.urllib.request, 'urlopen', fake_urlopen)
+    handler.lambda_handler(event('moacut/albums/a1/photos/p1/display.jpg'), None)
+    assert posted[0]['error'] == 'CLAUDE_ANALYSIS_FAILED: Claude 응답이 너무 길어 중간에 끊겼어요.'

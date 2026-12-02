@@ -8,7 +8,7 @@
   RESULT_URL           예: http://<EC2 공인 IP>/api/internal/analysis-results (필수)
   INTERNAL_API_TOKEN   EC2 .env 의 INTERNAL_API_TOKEN 과 같은 값 (필수)
   CLAUDE_MODEL         기본 claude-haiku-5-5
-  CLAUDE_TEMPERATURE   기본 0 (분류는 결정적으로). 빈 값이면 보내지 않음
+  CLAUDE_TEMPERATURE   기본 빈 값(보내지 않음). Claude 5.x 모델은 기본값이 아닌 temperature를 400으로 거절한다
 """
 from __future__ import annotations
 
@@ -44,6 +44,17 @@ DISPLAY_KEY = re.compile(r'(?:.+/)?albums/[^/]+/photos/[^/]+/display\.jpg')
 s3 = boto3.client('s3')
 
 
+class ClaudeError(Exception):
+    """Claude API error with its status and reason, e.g. 'HTTP 400 invalid_request_error: ...'."""
+    def __init__(self, status: int, raw: bytes):
+        try:
+            error = json.loads(raw).get('error') or {}
+            detail = f"{error.get('type', 'error')}: {error.get('message', '')}"
+        except (ValueError, AttributeError):
+            detail = raw[:200].decode('utf-8', 'replace')
+        super().__init__(f'HTTP {status} {detail}'[:300])
+
+
 def claude_classify(image: bytes) -> dict:
     body = {
         'model': os.environ.get('CLAUDE_MODEL', 'claude-haiku-5-5'),
@@ -54,7 +65,8 @@ def claude_classify(image: bytes) -> dict:
             {'type': 'text', 'text': PROMPT},
         ]}],
     }
-    temperature = os.environ.get('CLAUDE_TEMPERATURE', '0')
+    # Claude 5.x models reject non-default temperature (400), so it is only sent when set explicitly.
+    temperature = os.environ.get('CLAUDE_TEMPERATURE', '')
     if temperature != '':
         body['temperature'] = float(temperature)
     request = urllib.request.Request(CLAUDE_URL, data=json.dumps(body).encode(), method='POST', headers={
@@ -62,8 +74,11 @@ def claude_classify(image: bytes) -> dict:
         'x-api-key': os.environ['CLAUDE_API_KEY'],
         'anthropic-version': '2023-06-01',
     })
-    with urllib.request.urlopen(request, timeout=60) as response:
-        data = json.load(response)
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            data = json.load(response)
+    except urllib.error.HTTPError as exc:
+        raise ClaudeError(exc.code, exc.read()) from None
     text = ''.join(block.get('text', '') for block in data.get('content', []) if block.get('type') == 'text')
     return parse_result(text) | {'model': data.get('model') or body['model']}
 
@@ -139,7 +154,8 @@ def handle_record(record: dict):
         payload |= claude_classify(image)
     except Exception as exc:  # 분석 실패도 결과로 보내 화면에 '실패'로 남긴다.
         log.exception('Analysis failed for %s', key)
-        payload['error'] = f'CLAUDE_ANALYSIS_FAILED: {type(exc).__name__}'
+        reason = str(exc) if isinstance(exc, ClaudeError) else type(exc).__name__
+        payload['error'] = f'CLAUDE_ANALYSIS_FAILED: {reason}'[:500]
     payload['elapsed_ms'] = round((time.monotonic() - started) * 1000)
     result = post_result(payload)
     log.info('Saved %s -> %s', key, result)

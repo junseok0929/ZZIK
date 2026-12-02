@@ -73,7 +73,7 @@ cd lambda/analyze_photo && zip -j /tmp/analyze_photo.zip handler.py && cd -
 aws lambda create-function --function-name kmu-proj-06-zzik-analyze --region us-east-1 \
   --runtime python3.12 --handler handler.lambda_handler --zip-file fileb:///tmp/analyze_photo.zip \
   --role arn:aws:iam::ACCOUNT_ID:role/Nxt-Lambda-S3-ReadWrite --timeout 120 --memory-size 256 \
-  --environment "Variables={RESULT_URL=http://EC2_IP/api/internal/analysis-results,CLAUDE_MODEL=claude-haiku-5-5,CLAUDE_TEMPERATURE=0}"
+  --environment "Variables={RESULT_URL=http://EC2_IP/api/internal/analysis-results,CLAUDE_MODEL=claude-haiku-5-5}"
 # 한꺼번에 많이 호출되지 않도록 동시 실행 상한
 aws lambda put-function-concurrency --function-name kmu-proj-06-zzik-analyze --reserved-concurrent-executions 5
 ```
@@ -81,7 +81,7 @@ aws lambda put-function-concurrency --function-name kmu-proj-06-zzik-analyze --r
 - 수업 계정 주의: 만들 때 `--tags` 를 붙이면 `lambda:TagResource` 거부로 생성이 실패한다. 태그 없이 만든 뒤 콘솔 Lambda → Configuration → Tags → Manage tags 에서 `username=kmu-proj-06`, `group=kmu-proj` 를 붙인다. 태그가 없으면 `ControlOnlyOwnResources` 정책 때문에 만든 함수도 조회·수정할 수 없다.
 - `--environment` 는 환경 변수 전체를 덮어쓴다. 비밀값이 아닌 `RESULT_URL`·`CLAUDE_MODEL` 등을 먼저 넣고, `CLAUDE_API_KEY`·`INTERNAL_API_TOKEN` 은 마지막에 콘솔(Configuration → Environment variables)에서 추가한다. 터미널 기록에도 남지 않는다.
 - `CLAUDE_MODEL` 은 받은 키로 쓸 수 있는 모델 이름으로 맞춘다. 최신 모델 이름은 https://docs.claude.com 에서 확인한다.
-- 일부 모델이 `temperature` 를 받지 않으면 `CLAUDE_TEMPERATURE` 를 빈 값으로 둔다.
+- `CLAUDE_TEMPERATURE` 는 넣지 않는다. Claude 5.x 모델(claude-haiku-5-5 포함)은 기본값이 아닌 `temperature` 를 400 Bad Request로 거절한다.
 
 ## 7. S3 → Lambda 트리거
 

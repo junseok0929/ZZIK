@@ -193,7 +193,7 @@ def test_handler_calls_claude_and_retries_until_photo_exists(monkeypatch):
     monkeypatch.setattr(handler.urllib.request, 'urlopen', fake_urlopen)
     handler.lambda_handler(event('moacut/albums/a1/photos/p1/display.jpg'), None)
     claude = calls[0]
-    assert claude[1]['temperature'] == 0 and claude[1]['messages'][0]['content'][0]['type'] == 'image'
+    assert 'temperature' not in claude[1] and claude[1]['messages'][0]['content'][0]['type'] == 'image'
     assert claude[2]['X-api-key'] == 'k'
     results = [body for url, body, _ in calls if url != handler.CLAUDE_URL]
     assert len(results) == 2  # 404 한 번 뒤 재시도
@@ -208,7 +208,8 @@ def test_handler_reports_claude_failure_and_skips_other_keys(monkeypatch):
 
     def fake_urlopen(request, timeout):
         if request.full_url == handler.CLAUDE_URL:
-            raise handler.urllib.error.HTTPError(request.full_url, 529, 'overloaded', {}, None)
+            body = io.BytesIO(b'{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}')
+            raise handler.urllib.error.HTTPError(request.full_url, 529, 'overloaded', {}, body)
         posted.append(json.loads(request.data))
         return FakeResponse(b'{}')
 
@@ -216,7 +217,7 @@ def test_handler_reports_claude_failure_and_skips_other_keys(monkeypatch):
     handler.lambda_handler(event('moacut/albums/a1/photos/p1/original'), None)
     assert posted == []
     handler.lambda_handler(event('moacut/albums/a1/photos/p1/display.jpg'), None)
-    assert posted[0]['error'].startswith('CLAUDE_ANALYSIS_FAILED')
+    assert posted[0]['error'] == 'CLAUDE_ANALYSIS_FAILED: HTTP 529 overloaded_error: Overloaded'
 
 
 def test_reanalyze_completed_photo_keeps_answers(lambda_mode, monkeypatch):

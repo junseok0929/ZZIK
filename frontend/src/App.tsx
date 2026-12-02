@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowDownToLine, ArrowRight, Bell, Check, CheckCheck, ChevronLeft, ChevronRight, Clock3, Copy, FolderHeart, Grid2X2, Image, Images, LogOut, MapPin, Plus, Search, Settings2, SlidersHorizontal, Sparkles, Trash2, Users, X } from 'lucide-react';
-import { api, ApiError, dateLabel, downloadPhoto, isBrowserDemo, patch, post } from './api';
+import { api, ApiError, copyText, dateLabel, downloadPhoto, isBrowserDemo, patch, post } from './api';
 import type { Album, FaceGroup, List, Photo, PhotoList, User } from './types';
 import { Avatar, Empty, ErrorBox, Logo, Modal, Spinner } from './ui';
 import Upload from './Upload';
@@ -125,7 +125,7 @@ function JoinForm({onClose,onJoined}:{onClose:()=>void;onJoined:(album:Album)=>v
 }
 function Invite({album,onClose}:{album:Album;onClose:()=>void}) {
  const [copied,setCopied]=useState(false);const [error,setError]=useState<Error|null>(null);
- return <Modal title="멤버 초대" onClose={onClose}><h3 className="center">{album.name}</h3><p className="center muted">{isBrowserDemo?'체험 코드는 같은 브라우저에서 인물을 바꿔 사용할 수 있어요.':'로그인 후 ‘초대코드로 참여하기’에서 입력하세요.'}</p><div className="invite-code"><code>{album.invite_code}</code><button className="icon-button" aria-label="초대코드 복사" onClick={async()=>{try{await navigator.clipboard.writeText(album.invite_code);setCopied(true)}catch{setError(new Error('복사하지 못했어요. 위 코드를 직접 선택해 복사해 주세요.'))}}}>{copied?<Check size={19}/>:<Copy size={19}/>}</button></div>{copied&&<p className="center text-green" role="status">초대코드를 복사했어요.</p>}{error&&<ErrorBox error={error}/>}</Modal>
+ return <Modal title="멤버 초대" onClose={onClose}><h3 className="center">{album.name}</h3><p className="center muted">{isBrowserDemo?'체험 코드는 같은 브라우저에서 인물을 바꿔 사용할 수 있어요.':'로그인 후 ‘초대코드로 참여하기’에서 입력하세요.'}</p><div className="invite-code"><code>{album.invite_code}</code><button className="icon-button" aria-label="초대코드 복사" onClick={async()=>{try{await copyText(album.invite_code);setCopied(true)}catch{setError(new Error('복사하지 못했어요. 위 코드를 직접 선택해 복사해 주세요.'))}}}>{copied?<Check size={19}/>:<Copy size={19}/>}</button></div>{copied&&<p className="center text-green" role="status">초대코드를 복사했어요.</p>}{error&&<ErrorBox error={error}/>}</Modal>
 }
 function Board({album,onOpen}:{album:Album;onOpen:(id:string)=>void}) {
  const board=useQuery({queryKey:['board',album.id],queryFn:()=>api<Record<string,Photo[]>>(`/albums/${album.id}/board`),refetchInterval:5000});

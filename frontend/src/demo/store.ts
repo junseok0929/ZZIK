@@ -1,3 +1,4 @@
+import { newId } from '../api';
 import type { Album, Photo, User, Version } from '../types';
 import fixtures from './fixtures.json';
 
@@ -7,7 +8,7 @@ export const demoUsers: User[] = ['지수', '민지', '서연', '유진'].map((n
 export type DemoState = { userId: string | null; albums: Album[]; photos: Photo[]; notices: {id: string; message: string; read: boolean; photo_id: string; album_id: string; created_at: string}[] };
 export const asset = (name: string) => `${import.meta.env.BASE_URL}demo/${name}`;
 export const now = () => new Date().toISOString();
-export const uid = () => crypto.randomUUID();
+export const uid = () => newId();
 export function initialState(): DemoState {
   const albums: Album[] = ['제주 여행', '부산 주말', '우리의 작은 순간'].map((name, i) => ({
     id: `demo-album-${i + 1}`, name, description: '팀원과 둘러보는 체험용 앨범', timezone: 'Asia/Seoul',

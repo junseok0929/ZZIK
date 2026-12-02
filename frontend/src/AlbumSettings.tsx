@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Copy, Check, Globe2, LogOut, RefreshCw, Save, ShieldCheck, Trash2, UserMinus, Users } from 'lucide-react';
-import { patch, post, remove } from './api';
+import { copyText, patch, post, remove } from './api';
 import { Avatar, ErrorBox, Modal } from './ui';
 import type { Album, List, User } from './types';
 import './Management.css';
@@ -69,7 +69,7 @@ export default function AlbumSettings({ album, user, focusExit = false, onClose,
       </section>
       <section className="settings-section">
         <h3>초대코드</h3><p className="settings-help">코드를 받은 친구가 로그인 후 앨범에 참여할 수 있어요.</p>
-        <div className="invite-code"><code>{album.invite_code}</code><button className="icon-button" aria-label="설정에서 초대코드 복사" onClick={async () => { try { await navigator.clipboard.writeText(album.invite_code); setCopied(true); setCopyError(null); } catch { setCopyError(new Error('자동 복사를 사용할 수 없어요. 초대코드를 직접 선택해 복사해 주세요.')); } }}>{copied ? <Check size={18}/> : <Copy size={18}/>}</button></div>
+        <div className="invite-code"><code>{album.invite_code}</code><button className="icon-button" aria-label="설정에서 초대코드 복사" onClick={async () => { try { await copyText(album.invite_code); setCopied(true); setCopyError(null); } catch { setCopyError(new Error('자동 복사를 사용할 수 없어요. 초대코드를 직접 선택해 복사해 주세요.')); } }}>{copied ? <Check size={18}/> : <Copy size={18}/>}</button></div>
         {copied && <p className="settings-help" role="status">초대코드를 복사했어요.</p>}{copyError && <ErrorBox error={copyError}/>}
         {owner && <button className="button secondary small" disabled={action.isPending} onClick={() => confirm({ kind: 'rotate' })}><RefreshCw size={14}/>새 초대코드 만들기</button>}
         {confirmation?.kind === 'rotate' && <div className="management-confirm" role="group" aria-label="초대코드 변경 확인"><h4>이전 초대코드는 사용할 수 없게 돼요</h4><p>이미 참여한 멤버는 유지돼요. 새로 참여할 친구에게는 변경된 코드를 전달해 주세요.</p><div><button className="button primary small" disabled={action.isPending} onClick={() => action.mutate({ run: () => post(`/albums/${album.id}/invite`), message: '새 초대코드를 만들었어요.' })}>초대코드 변경</button><button className="button subtle small" disabled={action.isPending} onClick={() => setConfirmation(null)}>취소</button></div></div>}

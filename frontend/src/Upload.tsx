@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Check, CloudUpload, FileImage, LoaderCircle, RotateCcw, X } from 'lucide-react';
-import { api } from './api';
+import { api, newId } from './api';
 import { Modal } from './ui';
 
 type Entry = { id: string; file: File; url?: string; state: 'waiting' | 'uploading' | 'success' | 'failed'; error?: string; retryable: boolean };
@@ -32,7 +32,7 @@ export default function Upload({ albumId, onClose }: { albumId: string; onClose:
       const error = !['image/jpeg', 'image/png'].includes(file.type) ? 'JPEG 또는 PNG만 지원해요. HEIC는 변환 후 올려주세요.' : file.size > MAX_FILE_SIZE ? '파일당 최대 25MB까지 올릴 수 있어요.' : file.size === 0 ? '빈 파일이에요. 다른 사진을 선택해 주세요.' : undefined;
       const url = error ? undefined : URL.createObjectURL(file);
       if (url) urls.current.add(url);
-      return { id: crypto.randomUUID(), file, url, state: error ? 'failed' : 'waiting', error, retryable: !error };
+      return { id: newId(), file, url, state: error ? 'failed' : 'waiting', error, retryable: !error };
     });
     setEntries(current => [...current, ...fresh]);
   }

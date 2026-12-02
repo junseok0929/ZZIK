@@ -53,3 +53,14 @@ assert pillow_heif
 def test_nonstandard_jpg_type_is_accepted():
     out = io.BytesIO(); Image.new('RGB', (10, 10)).save(out, format='JPEG')
     assert inspect_image(out.getvalue(), 'image/jpg')['mime'] == 'image/jpeg'
+
+
+def test_phone_multi_picture_jpeg_is_a_jpeg():
+    from backend.app.image_service import prepare_image
+    out = io.BytesIO()
+    first, extra = Image.new('RGB', (60, 40), 'red'), Image.new('RGB', (30, 20), 'gray')
+    first.save(out, format='MPO', save_all=True, append_images=[extra])
+    assert Image.open(io.BytesIO(out.getvalue())).format == 'MPO'
+    meta = inspect_image(out.getvalue(), 'image/jpeg')
+    assert meta['mime'] == 'image/jpeg' and (meta['width'], meta['height']) == (60, 40)
+    assert Image.open(io.BytesIO(prepare_image(out.getvalue()))).size == (60, 40)

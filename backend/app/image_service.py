@@ -38,7 +38,7 @@ def _open(data: bytes) -> Image.Image:
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
             image = Image.open(io.BytesIO(data))
-            if image.format not in {"JPEG", "PNG"}:
+            if image.format not in {"JPEG", "MPO", "PNG"}:
                 raise ImageError("UNSUPPORTED_IMAGE", "JPEG, PNG, HEIC 사진을 지원해요.")
             if image.width * image.height > MAX_IMAGE_PIXELS:
                 raise ImageError("IMAGE_PIXEL_LIMIT", "사진의 픽셀 수가 너무 많아요.")
@@ -132,7 +132,8 @@ def _metadata(image: Image.Image) -> dict:
 
 def inspect_image(data: bytes, content_type: str | None = None) -> dict:
     image = _open(data)
-    mime = "image/jpeg" if image.format == "JPEG" else "image/png"
+    # MPO = a JPEG with extra pictures (phone HDR/depth data); its first picture is a normal JPEG.
+    mime = "image/jpeg" if image.format in {"JPEG", "MPO"} else "image/png"
     declared = (content_type or "").partition(";")[0].lower().strip()
     declared = {"image/jpg": "image/jpeg", "image/pjpeg": "image/jpeg", "image/x-png": "image/png"}.get(declared, declared)
     if declared and declared not in {mime, "application/octet-stream"}:

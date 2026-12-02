@@ -1,14 +1,21 @@
 import { zipSync } from 'fflate';
 import type { Photo } from '../types';
 
+// Same limits as the server (backend/app/config.py).
+const MAX_FILE_BYTES = 25 * 1024 * 1024;
+const MAX_IMAGE_PIXELS = 50_000_000;
+// iOS Safari refuses canvases above 16,777,216 pixels, so edits of larger
+// photos are rendered at a reduced size. The original stays full size.
+const MAX_CANVAS_PIXELS = 16_777_216;
+
 export async function imageFile(file: File) {
   if (!['image/jpeg', 'image/png'].includes(file.type)) throw new Error('JPEG 또는 PNG 사진을 선택해 주세요.');
-  if (file.size > 8 * 1024 * 1024) throw new Error('브라우저 체험에서는 8MB 이하 사진을 사용해 주세요.');
+  if (file.size > MAX_FILE_BYTES) throw new Error('사진은 25MB 이하로 올려 주세요.');
   const url = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = () => reject(new Error('사진을 읽지 못했어요.')); reader.readAsDataURL(file);
   });
   const image = await loadImage(url);
-  if (image.width * image.height > 16_000_000) throw new Error('브라우저 체험에서는 1,600만 화소 이하 사진을 사용해 주세요.');
+  if (image.width * image.height > MAX_IMAGE_PIXELS) throw new Error('사진은 5,000만 화소 이하로 올려 주세요.');
   return { url, width: image.width, height: image.height };
 }
 function loadImage(url: string) {
@@ -16,10 +23,12 @@ function loadImage(url: string) {
 }
 export async function render(photo: Photo, brightness: number, saturation: number): Promise<Blob> {
   const image = await loadImage(photo.original_url);
-  const canvas = document.createElement('canvas'); canvas.width = image.naturalWidth; canvas.height = image.naturalHeight;
+  const scale = Math.min(1, Math.sqrt(MAX_CANVAS_PIXELS / (image.naturalWidth * image.naturalHeight)));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.floor(image.naturalWidth * scale)); canvas.height = Math.max(1, Math.floor(image.naturalHeight * scale));
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) throw new Error('이 브라우저에서 사진 보정을 지원하지 않아요.');
-  ctx.drawImage(image, 0, 0);
+  ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
   const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
   const data = pixels.data;
   for (let i = 0; i < data.length; i += 4) {

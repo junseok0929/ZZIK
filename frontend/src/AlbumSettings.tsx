@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Copy, Check, Globe2, LogOut, RefreshCw, Save, ShieldCheck, Trash2, UserMinus, Users } from 'lucide-react';
 import { patch, post, remove } from './api';
@@ -9,19 +9,21 @@ import './Management.css';
 type Confirmation = { kind: 'rotate' } | { kind: 'remove'; member: User } | { kind: 'leave' } | { kind: 'delete' };
 type Task = { run: () => Promise<unknown>; message: string; exit?: boolean };
 
-export default function AlbumSettings({ album, user, onClose, onExit }: {
-  album: Album; user: User; onClose: () => void; onExit: (albumId: string) => void;
+export default function AlbumSettings({ album, user, focusExit = false, onClose, onExit }: {
+  album: Album; user: User; focusExit?: boolean; onClose: () => void; onExit: (albumId: string) => void;
 }) {
   const client = useQueryClient();
   const [name, setName] = useState(album.name);
   const [description, setDescription] = useState(album.description || '');
   const [timezone, setTimezone] = useState(album.timezone);
-  const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
+  const [confirmation, setConfirmation] = useState<Confirmation | null>(() => !focusExit ? null : album.members.find(member => member.id === user.id)?.role === 'owner' ? { kind: 'delete' } : { kind: 'leave' });
   const [deleteName, setDeleteName] = useState('');
   const [notice, setNotice] = useState('');
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState<Error | null>(null);
   const owner = album.members.find(member => member.id === user.id)?.role === 'owner';
+  const exitSection = useRef<HTMLElement>(null);
+  useEffect(() => { if (focusExit) exitSection.current?.scrollIntoView({ block: 'center' }); }, [focusExit]);
   const action = useMutation({
     mutationFn: (task: Task) => { setNotice(''); return task.run(); },
     onSuccess: async (_result, task) => {
@@ -77,7 +79,7 @@ export default function AlbumSettings({ album, user, onClose, onExit }: {
         <div className="settings-members">{album.members.map(member => <div className="settings-member" key={member.id}><Avatar name={member.name} url={album.people.find(person => person.user_id === member.id)?.reference_url} size={38}/><div><strong>{member.name}{member.id === user.id && <small>나</small>}</strong><span>{member.role === 'owner' ? '앨범 소유자' : '함께하는 멤버'}</span></div>{owner && member.role !== 'owner' && <button className="icon-button danger" aria-label={`${member.name} 앨범에서 내보내기`} disabled={action.isPending} onClick={() => confirm({ kind: 'remove', member })}><UserMinus size={17}/></button>}</div>)}</div>
         {confirmation?.kind === 'remove' && <div className="management-confirm danger-confirm" role="group" aria-label="멤버 내보내기 확인"><h4>{confirmation.member.name}님을 앨범에서 내보낼까요?</h4><p>앨범 접근과 인물 계정 연결이 해제돼요. 업로드한 사진은 남고, 이 멤버가 승인 대상인 보정본과 최종본은 다시 확인해야 해요.</p><div><button className="button danger-button small" disabled={action.isPending} onClick={() => action.mutate({ run: () => remove(`/albums/${album.id}/members/${confirmation.member.id}`), message: `${confirmation.member.name}님을 앨범에서 내보냈어요.` })}>멤버 내보내기</button><button className="button subtle small" disabled={action.isPending} onClick={() => setConfirmation(null)}>취소</button></div></div>}
       </section>
-      <section className="settings-section settings-danger">
+      <section className="settings-section settings-danger" ref={exitSection}>
         <h3>{owner ? '앨범 삭제' : '앨범 나가기'}</h3><p className="settings-help">{owner ? '모든 멤버의 원본·보정본·승인·댓글과 인물 정보가 삭제돼요. 삭제한 앨범은 되돌릴 수 없어요.' : '내가 올린 사진은 앨범에 남아요. 인물 계정 연결은 해제되고, 내가 승인 대상인 보정본은 재검토 상태가 돼요.'}</p>
         <button className="button danger-button small" disabled={action.isPending} onClick={() => confirm({ kind: owner ? 'delete' : 'leave' })}>{owner ? <Trash2 size={15}/> : <LogOut size={15}/>}{owner ? '앨범 삭제하기' : '이 앨범 나가기'}</button>
         {(confirmation?.kind === 'delete' || confirmation?.kind === 'leave') && <div className="management-confirm danger-confirm" role="group" aria-label={owner ? '앨범 삭제 확인' : '앨범 나가기 확인'}>

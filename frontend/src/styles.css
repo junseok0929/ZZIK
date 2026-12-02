@@ -94,6 +94,7 @@ img { max-width: 100%; }
 .header-actions { display: flex; gap: 9px; align-items: center; }
 .header-actions .button { font-size: 12px; }
 .header-actions .album-settings-trigger { color: #7b89a2; border: 0; }
+.header-actions .exit-trigger { color: #b94d49; }
 .search-box { display: flex; align-items: center; gap: 9px; border: 1px solid transparent; background: #f0f4fa; border-radius: 10px; padding: 0 11px; color: #8c9bb4; min-width: 0; }
 .search-box:focus-within { border-color: var(--accent-border); }
 .search-box input { border: 0; outline: 0; background: transparent; width: 100%; font-size: 12px; padding: 11px 0; line-height: 1.4; }

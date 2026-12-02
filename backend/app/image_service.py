@@ -11,8 +11,11 @@ import warnings
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pillow_heif
 from PIL import Image, ImageCms, ImageEnhance, ImageOps
 from .config import settings
+
+pillow_heif.register_heif_opener()
 
 RENDERER_VERSION = "pillow-v1"
 MAX_UPLOAD_BYTES = settings.max_upload_bytes
@@ -36,7 +39,7 @@ def _open(data: bytes) -> Image.Image:
             warnings.simplefilter("error", Image.DecompressionBombWarning)
             image = Image.open(io.BytesIO(data))
             if image.format not in {"JPEG", "PNG"}:
-                raise ImageError("UNSUPPORTED_IMAGE", "JPEG와 PNG 사진을 지원해요. HEIC는 JPEG로 변환해 주세요.")
+                raise ImageError("UNSUPPORTED_IMAGE", "JPEG, PNG, HEIC 사진을 지원해요.")
             if image.width * image.height > MAX_IMAGE_PIXELS:
                 raise ImageError("IMAGE_PIXEL_LIMIT", "사진의 픽셀 수가 너무 많아요.")
             image.verify()
@@ -49,6 +52,48 @@ def _open(data: bytes) -> Image.Image:
         raise ImageError("IMAGE_PIXEL_LIMIT", "사진의 픽셀 수가 너무 많아요.") from exc
     except Exception as exc:
         raise ImageError("INVALID_IMAGE", "사진 파일을 읽을 수 없어요. 정상적인 JPEG 또는 PNG 파일을 올려 주세요.") from exc
+
+
+HEIF_BRANDS = {b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx", b"mif1", b"msf1"}
+
+
+def is_heif(data: bytes) -> bool:
+    return len(data) >= 12 and data[4:8] == b"ftyp" and data[8:12] in HEIF_BRANDS
+
+
+def heif_to_jpeg(data: bytes) -> bytes:
+    """iPhone HEIC -> JPEG once at upload, so storage, rendering and Lambda only ever see JPEG/PNG.
+    pillow-heif applies the rotation itself and resets EXIF orientation; date/GPS EXIF is kept."""
+    if not data or len(data) > MAX_UPLOAD_BYTES:
+        raise ImageError("IMAGE_SIZE_LIMIT", f"사진은 {MAX_UPLOAD_BYTES // 1024 // 1024}MB 이하로 올려 주세요.")
+    try:
+        image = Image.open(io.BytesIO(data))
+        if image.format != "HEIF":
+            raise ImageError("UNSUPPORTED_IMAGE", "JPEG, PNG, HEIC 사진을 지원해요.")
+        if image.width * image.height > MAX_IMAGE_PIXELS:
+            raise ImageError("IMAGE_PIXEL_LIMIT", "사진의 픽셀 수가 너무 많아요.")
+        image.load()
+        exif, icc = image.info.get("exif"), image.info.get("icc_profile")
+        rgb = image.convert("RGB")
+    except ImageError:
+        raise
+    except Exception as exc:
+        raise ImageError("INVALID_IMAGE", "HEIC 사진을 읽을 수 없어요. 다른 사진을 올려 주세요.") from exc
+    extra = {k: v for k, v in (("exif", exif), ("icc_profile", icc)) if v}
+    for quality in (95, 90, 85, 80):
+        output = io.BytesIO()
+        rgb.save(output, format="JPEG", quality=quality, subsampling=0, optimize=True, **extra)
+        if output.tell() <= MAX_UPLOAD_BYTES:
+            return output.getvalue()
+    raise ImageError("IMAGE_SIZE_LIMIT", "변환한 사진이 너무 커요. 더 작은 사진을 올려 주세요.")
+
+
+def convert_upload(data: bytes, filename: str | None, content_type: str | None):
+    """Returns (data, filename, content_type), with HEIC turned into JPEG."""
+    if not is_heif(data):
+        return data, filename, content_type
+    stem = Path(filename or "photo").stem or "photo"
+    return heif_to_jpeg(data), f"{stem}.jpg", "image/jpeg"
 
 
 def _metadata(image: Image.Image) -> dict:

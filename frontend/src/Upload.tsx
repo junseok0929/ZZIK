@@ -1,11 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Check, CloudUpload, FileImage, LoaderCircle, RotateCcw, X } from 'lucide-react';
-import { api, newId } from './api';
+import { api, isBrowserDemo, newId } from './api';
 import { Modal } from './ui';
 
 type Entry = { id: string; file: File; url?: string; state: 'waiting' | 'uploading' | 'success' | 'failed'; error?: string; retryable: boolean };
 const MAX_FILE_SIZE = 25 * 1024 * 1024;
+// Windows Chrome often reports HEIC with an empty type, so the extension counts too.
+const isHeic = (file: File) => /^image\/hei[cf]/i.test(file.type) || /\.hei[cf]$/i.test(file.name);
+const ACCEPT = isBrowserDemo ? 'image/jpeg,image/png' : 'image/jpeg,image/png,image/heic,image/heif,.heic,.heif';
+function typeError(file: File) {
+  if (['image/jpeg', 'image/png'].includes(file.type)) return undefined;
+  if (isHeic(file)) return isBrowserDemo ? '체험 모드에서는 HEIC를 열 수 없어요. 서버 앨범에서는 바로 올릴 수 있어요.' : undefined;
+  return isBrowserDemo ? 'JPEG 또는 PNG만 지원해요.' : 'JPEG, PNG, HEIC만 지원해요.';
+}
 
 export default function Upload({ albumId, onClose }: { albumId: string; onClose: () => void }) {
   const [entries, setEntries] = useState<Entry[]>([]);
@@ -29,8 +37,9 @@ export default function Upload({ albumId, onClose }: { albumId: string; onClose:
     if (!list || runningRef.current) return;
     setMessage('');
     const fresh: Entry[] = Array.from(list).map(file => {
-      const error = !['image/jpeg', 'image/png'].includes(file.type) ? 'JPEG 또는 PNG만 지원해요. HEIC는 변환 후 올려주세요.' : file.size > MAX_FILE_SIZE ? '파일당 최대 25MB까지 올릴 수 있어요.' : file.size === 0 ? '빈 파일이에요. 다른 사진을 선택해 주세요.' : undefined;
-      const url = error ? undefined : URL.createObjectURL(file);
+      const error = typeError(file) ?? (file.size > MAX_FILE_SIZE ? '파일당 최대 25MB까지 올릴 수 있어요.' : file.size === 0 ? '빈 파일이에요. 다른 사진을 선택해 주세요.' : undefined);
+      // Most browsers can't draw HEIC; the server converts it, so the list shows an icon instead.
+      const url = error || isHeic(file) ? undefined : URL.createObjectURL(file);
       if (url) urls.current.add(url);
       return { id: newId(), file, url, state: error ? 'failed' : 'waiting', error, retryable: !error };
     });
@@ -84,9 +93,9 @@ export default function Upload({ albumId, onClose }: { albumId: string; onClose:
 
   return <Modal title="사진 올리기" onClose={onClose} closeDisabled={running}>
     <div className={`drop-zone ${drag ? 'drag' : ''}`} onDragOver={event => { event.preventDefault(); if (!running) setDrag(true); }} onDragLeave={event => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDrag(false); }} onDrop={event => { event.preventDefault(); setDrag(false); add(event.dataTransfer.files); }}>
-      <span className="upload-icon"><CloudUpload size={30}/></span><h3>여기에 사진을 놓아주세요</h3><p>JPEG, PNG · 파일당 최대 25MB</p>
+      <span className="upload-icon"><CloudUpload size={30}/></span><h3>여기에 사진을 놓아주세요</h3><p>{isBrowserDemo ? 'JPEG, PNG' : 'JPEG, PNG, HEIC'} · 파일당 최대 25MB</p>
       <button type="button" className="button primary" onClick={() => files.current?.click()} disabled={running}>내 기기에서 선택</button>
-      <input ref={files} aria-label="업로드할 사진" type="file" accept="image/jpeg,image/png" multiple hidden disabled={running} onChange={event => { add(event.target.files); event.target.value = ''; }}/>
+      <input ref={files} aria-label="업로드할 사진" type="file" accept={ACCEPT} multiple hidden disabled={running} onChange={event => { add(event.target.files); event.target.value = ''; }}/>
     </div>
     {entries.length > 0 && <>
       <div className="upload-progress" role="status"><span>총 {entries.length}장 중 {successes}장 저장 완료</span><strong>{percentage}%</strong></div>

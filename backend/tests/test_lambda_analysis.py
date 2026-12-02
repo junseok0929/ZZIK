@@ -217,3 +217,35 @@ def test_handler_reports_claude_failure_and_skips_other_keys(monkeypatch):
     assert posted == []
     handler.lambda_handler(event('moacut/albums/a1/photos/p1/display.jpg'), None)
     assert posted[0]['error'].startswith('CLAUDE_ANALYSIS_FAILED')
+
+
+def test_reanalyze_completed_photo_keeps_answers(lambda_mode, monkeypatch):
+    owner, _, _, album, samples, _, storage = lambda_mode
+    photo = analyzed_photo(owner, album, samples)
+    url = f"/api/photos/{photo['id']}"
+    minji = owner.post(f'{url}/faces/0', json={'name': '민지'}).json()['faces'][0]['person_id']
+    owner.post(f'{url}/faces/1', json={'ignore': True})
+    touched = []
+    monkeypatch.setattr(storage, 'retrigger', touched.append, raising=False)
+    response = owner.post(f'{url}/reanalyze')
+    assert response.status_code == 200, response.text
+    assert response.json()['analysis_status'] == 'pending' and len(touched) == 1
+    assert owner.post(f'{url}/reanalyze').json()['code'] == 'ANALYSIS_ALREADY_QUEUED'
+    moved = [{'box': {'left': 0.11, 'top': 0.21, 'width': 0.2, 'height': 0.3}, 'description': '왼쪽'},
+             {'box': {'left': 0.4, 'top': 0.5, 'width': 0.1, 'height': 0.1}, 'description': '새 얼굴'}]
+    assert send(owner, {'key': display_key(photo), 'scene': '바다', 'people_count': 2, 'people': moved}).status_code == 200
+    detail = owner.get(url).json()
+    assert detail['analysis_status'] == 'completed'
+    assert [f['person_id'] for f in detail['faces']] == [minji, None]
+    assert detail['unknown_faces'] == 1
+    assert [p['id'] for p in detail['people']] == [minji]
+
+
+def test_reanalyze_drops_face_link_when_face_is_gone(lambda_mode):
+    owner, _, _, album, samples, _, _ = lambda_mode
+    photo = analyzed_photo(owner, album, samples)
+    url = f"/api/photos/{photo['id']}"
+    owner.post(f'{url}/faces/0', json={'name': '민지'})
+    assert owner.post(f'{url}/reanalyze').status_code == 200
+    assert send(owner, {'key': display_key(photo), 'scene': '바다', 'people_count': 0, 'people': []}).status_code == 200
+    assert owner.get(url).json()['people'] == []

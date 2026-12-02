@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session as DBSession
 
 from .config import settings
 from .db import get_db
-from .image_service import ImageError, crop_face, inspect_image, prepare_image, render_cache_key, render_image, similar_groups, thumbnail_image
+from .image_service import ImageError, convert_upload, crop_face, inspect_image, prepare_image, render_cache_key, render_image, similar_groups, thumbnail_image
 from .models import *
 from .schemas import *
 from .services import *
@@ -293,8 +293,8 @@ def add_person(album_id:str,name:str=Form(...,min_length=1,max_length=80),file:U
     user_id=user_id or None
     if user_id and user_id!=user.id: membership(db,album_id,user,owner=True)
     ensure_target_member(db,album_id,user_id)
-    data=file.file.read(settings.max_upload_bytes+1)
-    meta=inspect_image(data,file.content_type)
+    data,_,content_type=convert_upload(file.file.read(settings.max_upload_bytes+1),file.filename,file.content_type)
+    meta=inspect_image(data,content_type)
     from .analysis import validate_reference, AnalysisError
     try: validate_reference(data,original_hash=meta['sha256'])
     except AnalysisError as exc: fail(422,exc.code,exc.message)
@@ -378,6 +378,7 @@ def person_reference(person_id:str,user=Depends(auth),db:DBSession=Depends(get_d
 def upload_photo(db,album_id,user,data,filename,content_type,request_id):
     membership(db,album_id,user)
     existing=db.scalar(select(Photo).where(Photo.album_id==album_id,Photo.uploader_id==user.id,Photo.request_id==request_id))
+    data,filename,content_type=convert_upload(data,filename,content_type)
     meta=inspect_image(data,content_type)
     if existing:
         if existing.original_hash!=meta['sha256']: fail(409,'UPLOAD_ID_REUSED','다른 파일에는 새 업로드 요청 ID를 사용해 주세요.')
@@ -515,9 +516,9 @@ def set_people(photo_id:str,body:PeopleSet,user=Depends(auth),db:DBSession=Depen
     return photo_dict(db,p,detail=True)
 
 
-def queue_failed_analysis(db, photo):
+def queue_failed_analysis(db, photo, statuses=('failed',)):
     """Caller holds album and photo locks; never steal a live worker lease."""
-    if photo.analysis_status!='failed': return False
+    if photo.analysis_status not in statuses: return False
     job=db.scalar(select(AnalysisJob).where(AnalysisJob.photo_id==photo.id).with_for_update()
                   .execution_options(populate_existing=True))
     if job and job.status in {'pending','processing'}: return False
@@ -544,6 +545,16 @@ def trigger_lambda_analysis(photos):
     for photo in photos:
         try: storage.retrigger(photo.display_key)
         except Exception: log.exception('Lambda re-trigger failed for photo %s',photo.id)
+
+
+def box_overlap(a,b):
+    """Intersection over union of two {left,top,width,height} boxes."""
+    try:
+        w=max(0,min(a['left']+a['width'],b['left']+b['width'])-max(a['left'],b['left']))
+        h=max(0,min(a['top']+a['height'],b['top']+b['height'])-max(a['top'],b['top']))
+        inter=w*h; union=a['width']*a['height']+b['width']*b['height']-inter
+        return inter/union if union>0 else 0
+    except (KeyError,TypeError): return 0
 
 
 class FaceBoxIn(BaseModel):
@@ -597,10 +608,24 @@ def receive_analysis_result(body:AnalysisResultIn,request:Request,db:DBSession=D
             if tag and tag not in tags: tags.append(tag)
         photo.tags=tags[:10]
         # Claude locates people but never identifies them; members answer "who is this?".
-        photo.faces=[{'box':face.box.model_dump(),'person_id':None,'similarity':None,'source':'claude',
-                      'description':face.description.strip()} for face in body.people]
-        photo.face_count=max(body.people_count,len(photo.faces))
-        photo.unknown_faces=len(photo.faces)
+        # On a re-analysis, answers already given carry over to the new box at the same spot.
+        old=[f for f in photo.faces or [] if f.get('person_id') or f.get('ignored')]
+        faces=[]
+        for face in body.people:
+            box=face.box.model_dump()
+            entry={'box':box,'person_id':None,'similarity':None,'source':'claude','description':face.description.strip()}
+            match=max(old,key=lambda f:box_overlap(f.get('box') or {},box),default=None)
+            if match and box_overlap(match.get('box') or {},box)>=.4:
+                old.remove(match)
+                entry.update(person_id=match.get('person_id'),ignored=bool(match.get('ignored')))
+            faces.append(entry)
+        kept={f['person_id'] for f in faces if f['person_id']}
+        for gone in {f.get('person_id') for f in old}-kept-{None}:
+            row=db.get(PhotoPerson,(photo.id,gone))
+            if row and row.source=='face' and not row.excluded: db.delete(row)
+        photo.faces=faces
+        photo.face_count=max(body.people_count,len(faces))
+        photo.unknown_faces=unknown_face_count(faces)
         metadata=dict(photo.analysis_metadata or {})
         metadata.update(model=body.model,calls=1,elapsed_ms=body.elapsed_ms,analyzed_at=now().isoformat(),
                         notice='Claude가 장면·태그와 사람 위치를 찾았어요. 누구인지는 직접 알려 주세요.')
@@ -663,8 +688,8 @@ def label_face(photo_id:str,index:int,body:FaceLabel,user=Depends(auth),db:DBSes
 @app.post('/api/photos/{photo_id}/reanalyze')
 def reanalyze(photo_id:str,user=Depends(auth),db:DBSession=Depends(get_db)):
     p=get_photo(db,photo_id,user,lock=True)
-    if p.analysis_status!='failed': fail(409,'ANALYSIS_NOT_FAILED','분석에 실패한 사진만 다시 분석할 수 있어요.')
-    if not queue_failed_analysis(db,p): fail(409,'ANALYSIS_ALREADY_QUEUED','이미 분석을 다시 진행하고 있어요.')
+    if p.analysis_status not in {'failed','completed'}: fail(409,'ANALYSIS_ALREADY_QUEUED','이미 분석을 진행하고 있어요.')
+    if not queue_failed_analysis(db,p,('failed','completed')): fail(409,'ANALYSIS_ALREADY_QUEUED','이미 분석을 다시 진행하고 있어요.')
     db.commit()
     trigger_lambda_analysis([p])
     return photo_dict(db,p)

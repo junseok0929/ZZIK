@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertCircle, ArrowLeft, ArrowLeftRight, Check, CheckCircle2, ChevronDown, Clock3, Download, History, Info, LoaderCircle, Maximize2, MessageCircle, Minimize2, Palette, RotateCcw, Send, ShieldCheck, SlidersHorizontal, SunMedium, Trash2, Users, X } from 'lucide-react';
-import { api, downloadPhoto, patch, post, remove, timeLabel } from './api';
+import { api, downloadPhoto, isBrowserDemo, patch, post, remove, timeLabel } from './api';
 import { Avatar, ErrorBox, Spinner } from './ui';
 import type { Album, Photo, User, Version } from './types';
 import WhoIsThis from './WhoIsThis';
@@ -251,7 +251,7 @@ export default function Editor({ photoId, album, user, onClose, onChanged, onDel
             <div className="editor-analysis-info"><span className={`editor-status-dot ${photo.analysis_status}`}/><strong>{analysisLabels[photo.analysis_status] || '분석 상태 확인 중'}</strong>{isSample && <span className="editor-sample-label">샘플</span>}</div>
             <p className="editor-help">{photo.analysis_status === 'completed' ? `감지된 얼굴 ${photo.face_count}명 · 미확정 ${photo.unknown_faces}명` : '사진 저장과 인물 분석은 따로 진행돼요.'}</p>
             {photo.analysis_error && <div className="editor-warning"><AlertCircle size={16}/><span>{photo.analysis_error}</span></div>}
-            {photo.analysis_status === 'failed' && <button className="editor-button full" disabled={busy} onClick={() => void act(() => post(`/photos/${photoId}/reanalyze`), '다시 분석을 요청했어요.')}><RotateCcw size={15}/>사진 다시 분석하기</button>}
+            {!isBrowserDemo && (photo.analysis_status === 'failed' || photo.analysis_status === 'completed') && <button className="editor-button full" disabled={busy} onClick={() => void act(() => post(`/photos/${photoId}/reanalyze`), '다시 분석을 시작했어요. 이미 알려 준 이름은 그대로 남아요.')}><RotateCcw size={15}/>{photo.analysis_status === 'failed' ? '사진 다시 분석하기' : '분석 다시하기'}</button>}
             <details className="editor-analysis-record"><summary><Clock3 size={15}/><span>분석 기록</span><ChevronDown size={14}/></summary>
               {hasAnalysisRecord ? <>
                 <p>{isSample ? '등록된 샘플을 처리한 기록이에요. 실제 얼굴 분석 성능을 나타내지는 않아요.' : '서버에 저장된 최근 분석 기록이에요.'}{photo.analysis_status !== 'completed' && ' 현재 진행 중이거나 실패한 재분석 기록과 다를 수 있어요.'}</p>

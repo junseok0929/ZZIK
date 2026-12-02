@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link2, Plus, Trash2, UserCheck } from 'lucide-react';
-import { patch, post, remove } from './api';
+import { isBrowserDemo, patch, post, remove } from './api';
 import { Avatar, ErrorBox, Modal } from './ui';
 import type { Album, User } from './types';
 
@@ -24,7 +24,8 @@ export default function People({ album, user, onClose }: { album: Album; user: U
   const selectedPerson = album.people.find(person => person.id === confirm?.id);
 
   function chooseFile(next: File | null) {
-    const message = next && !['image/jpeg', 'image/png'].includes(next.type) ? '기준 얼굴 사진은 JPEG 또는 PNG로 골라주세요.' : next && next.size > 25 * 1024 * 1024 ? '기준 사진은 25MB 이하로 골라주세요.' : next?.size === 0 ? '빈 파일이에요. 다른 사진을 골라주세요.' : null;
+    const heic = !isBrowserDemo && !!next && (/^image\/hei[cf]/i.test(next.type) || /\.hei[cf]$/i.test(next.name));
+    const message = next && !heic && !['image/jpeg', 'image/png'].includes(next.type) ? (isBrowserDemo ? '기준 얼굴 사진은 JPEG 또는 PNG로 골라주세요.' : '기준 얼굴 사진은 JPEG, PNG, HEIC로 골라주세요.') : next && next.size > 25 * 1024 * 1024 ? '기준 사진은 25MB 이하로 골라주세요.' : next?.size === 0 ? '빈 파일이에요. 다른 사진을 골라주세요.' : null;
     setFileError(message ? new Error(message) : null); setFile(message ? null : next);
   }
 
@@ -49,7 +50,7 @@ export default function People({ album, user, onClose }: { album: Album; user: U
       action.mutate({ run: () => post(`/albums/${album.id}/people`, data), message: '새 인물을 등록했어요.', after: () => { setName(''); setFile(null); setLinkId(''); setFileError(null); if (fileInput.current) fileInput.current.value = ''; } });
     }}>
       <label>이름<input value={name} disabled={action.isPending} onChange={event => setName(event.target.value)} placeholder="이름" required maxLength={80}/></label>
-      <label>기준 얼굴 사진<input ref={fileInput} type="file" accept="image/jpeg,image/png" required disabled={action.isPending} onChange={event => chooseFile(event.target.files?.[0] || null)}/></label>
+      <label>기준 얼굴 사진<input ref={fileInput} type="file" accept={isBrowserDemo ? 'image/jpeg,image/png' : 'image/jpeg,image/png,image/heic,image/heif,.heic,.heif'} required disabled={action.isPending} onChange={event => chooseFile(event.target.files?.[0] || null)}/></label>
       <label>연결할 계정<select value={linkId} disabled={action.isPending} onChange={event => setLinkId(event.target.value)}><option value="">나중에 연결하기</option>{possibleLinks.map(member => <option key={member.id} value={member.id}>{member.name} ({member.email})</option>)}</select></label>
       <p className="muted small-text">얼굴이 한 명만 나온 선명한 사진을 골라주세요. 다른 멤버는 본인이 연결을 확인해야 해요. 샘플 모드에서는 등록된 샘플 얼굴만 사용할 수 있어요.</p>
       {fileError && <ErrorBox error={fileError}/>}

@@ -21,6 +21,7 @@ MarkupSafe==3.0.3
 numpy==2.5.3
 packaging==26.3
 pillow==12.3.0
+pillow-heif==1.8.1
 pluggy==1.6.0
 psycopg==3.3.5
 psycopg-binary==3.3.5

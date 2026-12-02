@@ -183,7 +183,11 @@ def test_upload_retry_validation_failure_and_manual_exclusions(api):
     url='/api/photos/'+photo['id']
     change=a.put(url+'/people',json={'person_ids':[people[0]['id']]})
     assert change.status_code==200
-    assert a.post(url+'/reanalyze').status_code==409
+    # A completed photo can be analyzed again on request; people answers stay.
+    assert a.post(url+'/reanalyze').status_code==200
+    assert a.post(url+'/reanalyze').json()['code']=='ANALYSIS_ALREADY_QUEUED'
+    assert worker.process_one()
+    assert [p['id'] for p in a.get(url).json()['people']]==[people[0]['id']]
     # Force a failed state as an external failure would; retry must retain explicit exclusions.
     with factory() as db:
         p=db.get(Photo,photo['id']);p.analysis_status='failed'

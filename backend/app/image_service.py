@@ -306,7 +306,20 @@ def similar_groups(photos: list[dict]) -> list[dict]:
             delta = abs((datetime.fromisoformat(str(ad)) - datetime.fromisoformat(str(bd))).total_seconds())
         except (ValueError, TypeError):
             return False
-        return delta <= 120 and distance <= 6
+        return delta <= 120 and distance <= 6 and same_people(a, b) and shared_scene(a, b)
+
+    def people_of(photo):
+        return {person.get("id") for person in photo.get("people") or [] if person.get("id")}
+
+    def same_people(a, b):
+        # Same named people in both shots. A photo with nobody named yet doesn't block grouping.
+        ap, bp = people_of(a), people_of(b)
+        return not ap or not bp or ap == bp
+
+    def shared_scene(a, b):
+        # At least one scene tag in common. A photo without tags doesn't block grouping.
+        at, bt = set(a.get("tags") or []), set(b.get("tags") or [])
+        return not at or not bt or bool(at & bt)
     groups: list[list[dict]] = []
     for photo in photos:
         group = next((g for g in groups if all(close(photo, member) for member in g)), None)

@@ -158,6 +158,24 @@ def test_similarity_without_capture_time_only_groups_exact_duplicates():
     assert {photo['id'] for photo in groups[0]['photos']} == {'a', 'c'}
 
 
+def test_similar_groups_also_need_same_people_and_a_shared_scene():
+    quality = {'perceptual_hash': 'ffffffffffffffff', 'sharpness': 10, 'clipped_fraction': .2}
+    base = {'quality': quality, 'captured_at': '2026-12-01T10:00:00'}
+    jisu, minji = {'id': 'p-jisu'}, {'id': 'p-minji'}
+    photos = [dict(base, id='a', people=[jisu], tags=['바다']),
+              dict(base, id='b', people=[jisu], tags=['바다', '노을']),
+              dict(base, id='c', people=[jisu, minji], tags=['바다']),
+              dict(base, id='d', people=[jisu], tags=['식당']),
+              dict(base, id='e', people=[], tags=[])]
+    groups = similar_groups(photos)
+    ids = sorted(sorted(photo['id'] for photo in group['photos']) for group in groups)
+    # a·b: same person and a shared tag. c has a different line-up, d a different scene.
+    # e has no names or tags yet, so it still joins on time and look alone.
+    assert ['a', 'b', 'e'] in ids
+    assert all('c' not in group or len(group) == 1 for group in ids)
+    assert all(not ({'a', 'd'} <= set(group)) for group in ids)
+
+
 def test_live_matching_uses_each_box_and_leaves_ambiguous_face_unknown(monkeypatch):
     monkeypatch.setattr(settings, 'face_analysis_provider', 'rekognition')
     boxes = [{'Left': .1, 'Top': .2, 'Width': .2, 'Height': .3},

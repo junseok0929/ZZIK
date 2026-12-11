@@ -108,6 +108,21 @@ docker compose exec api python -m app.seed
 
 **http://localhost:8080** 에 접속합니다. `docker compose down`은 DB와 사진 볼륨을 보존합니다. Docker 구성의 실행 검증 여부는 [구현 상태](docs/IMPLEMENTATION_STATUS.md)에 기록합니다.
 
+## Claude로 실제 서버에 바로 접속하기
+
+EC2를 켤 때마다 공인 IP가 바뀝니다. AWS 콘솔 → EC2 → 인스턴스에서 **퍼블릭 IPv4 주소**(프라이빗 주소 아님)를 확인한 뒤, 아래 프롬프트의 `<공인 IP>`만 바꿔 Claude에 붙여 넣으세요.
+
+```text
+찍(ZZIK) 서버가 http://<공인 IP> 에서 실행 중이야.
+1. 이 주소를 브라우저로 열어서 접속되는지 확인해 줘. (https가 아니라 http야)
+2. 첫 화면에 보이는 상태(앨범 목록, 업로드, 분석 상태)를 알려줘.
+3. 접속이 안 되면 EC2가 실행 중인지, 보안 그룹에서 80번 포트가 열려 있는지 확인하라고 알려줘.
+```
+
+- 웹은 80번 포트(HTTP)만 열려 있습니다. SSH(22)는 등록된 IP에서만, DB(5432)는 외부에서 접속할 수 없습니다.
+- 비밀번호, API 키, `.env` 내용은 프롬프트에 넣지 마세요.
+- 서버가 켜질 때 새 IP를 S3에 기록하므로 Lambda 분석은 IP가 바뀌어도 자동으로 따라옵니다.
+
 ## 개발
 
 React·TypeScript·Vite 프론트, FastAPI API, 별도 분석 worker, PostgreSQL로 구성되어 있습니다. 사진은 기본적으로 로컬 파일에 저장하며 비공개 S3 어댑터도 포함합니다.
